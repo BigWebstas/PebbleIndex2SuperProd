@@ -28,6 +28,7 @@ public sealed class TrayController : IDisposable
     private CaptureTagResolver _captureTag;
     private AiTaskClassifier _classifier;
     private WebhookServer? _server;
+    private readonly TimerManager _timers;
     private LogWindow? _logWindow;
     private SuperProductivityClient? _healthSpClient;
 
@@ -147,6 +148,8 @@ public sealed class TrayController : IDisposable
         _outbox = new Outbox(AppConfig.ConfigDirectory, log);
         _outbox.ItemDelivered += OnOutboxDelivered;
         _outbox.ItemFailed += OnOutboxFailed;
+        _timers = new TimerManager(AppConfig.ConfigDirectory, log, message => TimerAnnouncer.AnnounceAsync(_config, _log, message));
+        _timers.Start();
 
         _tray = new TrayIcon
         {
@@ -273,6 +276,7 @@ public sealed class TrayController : IDisposable
         menu.Add(new NativeMenuItem(IntegrationTitle("Whisper transcription", _config.WhisperAsr.Enabled, _whisperAsrHealth)) { Menu = BuildWhisperAsrSubmenu() });
         menu.Add(new NativeMenuItem(FeatureTitle("Web search", _config.WebSearch.Enabled)) { Menu = BuildWebSearchSubmenu() });
         menu.Add(new NativeMenuItem(FeatureTitle("Webhook receipt", _config.WebhookReceipt.Enabled)) { Menu = BuildWebhookReceiptSubmenu() });
+        menu.Add(new NativeMenuItem(FeatureTitle("Timers", _config.Timers.Enabled)) { Menu = BuildTimersSubmenu() });
         menu.Add(new NativeMenuItemSeparator());
 
         menu.Add(new NativeMenuItem("Settings") { Menu = BuildSettingsSubmenu() });
@@ -1335,6 +1339,30 @@ public sealed class TrayController : IDisposable
         return m;
     }
 
+    private NativeMenu BuildTimersSubmenu()
+    {
+        var m = new NativeMenu();
+        var cfg = _config.Timers;
+
+        var enabled = new NativeMenuItem("Enabled")
+        {
+            ToggleType = NativeMenuItemToggleType.CheckBox,
+            IsChecked = cfg.Enabled,
+        };
+        enabled.Click += (_, _) =>
+        {
+            cfg.Enabled = !cfg.Enabled;
+            SaveConfig($"Timers {(cfg.Enabled ? "enabled" : "disabled")}");
+        };
+        m.Add(enabled);
+
+        m.Add(Action("Set Telegram chat ID…", () => _ = SetIntegrationValueAsync("Timers", "Telegram chat ID", masked: false, v => cfg.ChatId = v)));
+        m.Add(Disabled(string.IsNullOrWhiteSpace(cfg.ChatId) ? "Using the webhook receipt chat" : $"Chat ID: {cfg.ChatId}"));
+        m.Add(Disabled(_config.HomeAssistant.CanYell ? "Spoken through Home Assistant" : "Not spoken — set up Home Assistant → Yell"));
+        m.Add(Disabled("Say \"set a pasta timer for 10 minutes\", \"pause the timer\", \"how much time is left\""));
+        return m;
+    }
+
     // ---- server lifecycle --------------------------------------------
 
     private async Task StartServerAsync(bool initial = false)
@@ -1347,6 +1375,7 @@ public sealed class TrayController : IDisposable
             _server.TaskQueued += OnTaskQueued;
             _server.TestEventReceived += OnTestEventReceived;
             _server.StatusReport = BuildStatusReport;
+            _server.Timers = _timers;
             await _server.StartAsync();
             RefreshTray();
             if (!initial) Notify("Listener started", StatusLine(), NotifyKind.Info);

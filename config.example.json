@@ -113,6 +113,10 @@
     "enabled": false,
     "chatId": ""
   },
+  "timers": {
+    "enabled": false,
+    "chatId": ""
+  },
   "telegram": {
     "enabled": false,
     "botToken": "paste-a-bot-token-from-BotFather",

@@ -157,6 +157,21 @@ public sealed class AppConfig
         public string ChatId { get; set; } = "";
     }
 
+    public TimersConfig Timers { get; set; } = new();
+
+    /// <summary>
+    /// Optional: spoken countdown timers ("set a pasta timer for 10 minutes"). Time left is
+    /// announced at half, a quarter and done — logged, sent to Telegram (requires telegram.enabled),
+    /// and spoken through Home Assistant when homeAssistant.yellEnabled is on.
+    /// </summary>
+    public sealed class TimersConfig
+    {
+        public bool Enabled { get; set; } = false;
+
+        /// <summary>Telegram chat id for timer messages. Blank = webhookReceipt.chatId.</summary>
+        public string ChatId { get; set; } = "";
+    }
+
     public TelegramConfig Telegram { get; set; } = new();
 
     /// <summary>
@@ -1011,6 +1026,7 @@ public sealed class AppConfig
         WebSearch.MaxUses = Math.Clamp(WebSearch.MaxUses, 1, 10);
         WebSearch.SendDelaySeconds = Math.Clamp(WebSearch.SendDelaySeconds, 0, 60);
         WebhookReceipt ??= new WebhookReceiptConfig();
+        Timers ??= new TimersConfig();
         Telegram ??= new TelegramConfig();
         Telegram.TimeoutSeconds = Math.Clamp(Telegram.TimeoutSeconds, 2, 30);
         SuperProductivity ??= new SuperProductivityConfig();

@@ -64,6 +64,9 @@ public sealed class WebhookServer : IAsyncDisposable
     /// which owns the health checks). Null disables status requests.</summary>
     public Func<string>? StatusReport { get; set; }
 
+    /// <summary>Spoken timers (owned by the tray, so they outlive a listener restart). Null disables them.</summary>
+    public TimerManager? Timers { get; set; }
+
     /// <summary>A short utterance containing "status" — "status", "what's the status", "service
     /// status". Capped at six words so a task like "check the order status with the bank today"
     /// still becomes a task.</summary>
@@ -417,6 +420,10 @@ public sealed class WebhookServer : IAsyncDisposable
             TestEventReceived?.Invoke(remote);
             return Results.Json(new { ok = true, data = new { test = true, message = "test event received" } });
         }
+
+        // Before the status check, which would otherwise claim "timer status".
+        if (_config.Timers.Enabled && Timers?.TryHandle(payload.Transcription) is { } timerReply)
+            return Results.Json(new { ok = true, data = new { timer = timerReply } });
 
         if (StatusReport is { } statusReport && IsStatusRequest(payload.Transcription))
         {

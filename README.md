@@ -115,6 +115,13 @@ Two setups need an extra step first:
   variable (and `person`, always `n/a`). Optionally set the intro spoken first, and a mute entity
   that blocks yelling while it's on. Anything starting with the word "yell" counts, and it works
   without the AI classifier.
+- **Timers** — enable under **Timers** in the tray. Say "set a pasta timer for 10 minutes" or "set
+  a timer for an hour and a half"; the time left is announced when half and a quarter remain, and
+  again when it's done. "Stop / pause / resume the pasta timer" and "how much time is left?" work
+  too; with several running, name one ("the 10 minute timer") or say "all timers". Everything goes
+  to Telegram (its own chat, or the Webhook receipt one if blank), is spoken if **Yell** is set
+  up, and is logged, along with the time left every minute (every ten while over an hour remains).
+  Timers survive an app restart. No task is created, and the AI classifier isn't needed.
 - **Sonarr / Radarr** — paste each app's URL and API key (Settings → General) in the tray. "Add
   Severance to Sonarr" or "get me the movie Dune" adds the first match, monitored and searched,
   to the first root folder and quality profile (override both in `config.json`). A title already
