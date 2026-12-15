@@ -109,6 +109,12 @@ Two setups need an extra step first:
   "is the garage door open?" — and the receipt carries the answer from Home Assistant's live
   states (`Webhook Received, Question, Yes, the main garage door is open`); door/motion sensors,
   locks, thermostats and people are readable but never controllable. Needs the Webhook receipt.
+- **Yell** — under the Home Assistant submenu; needs Home Assistant enabled. Say "yell dinner is
+  ready" and the words are spoken through a Home Assistant script of yours instead of becoming a
+  task. Set the script (e.g. `script.say_greeting`); it receives the text as its `message`
+  variable (and `person`, always `n/a`). Optionally set the intro spoken first, and a mute entity
+  that blocks yelling while it's on. Anything starting with the word "yell" counts, and it works
+  without the AI classifier.
 - **Sonarr / Radarr** — paste each app's URL and API key (Settings → General) in the tray. "Add
   Severance to Sonarr" or "get me the movie Dune" adds the first match, monitored and searched,
   to the first root folder and quality profile (override both in `config.json`). A title already

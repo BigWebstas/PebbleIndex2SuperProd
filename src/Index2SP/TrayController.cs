@@ -1091,6 +1091,33 @@ public sealed class TrayController : IDisposable
         m.Add(Action("Test Home Assistant connection", () => _ = RunHomeAssistantHealthCheckAsync(manual: true)));
         m.Add(Disabled(string.IsNullOrWhiteSpace(cfg.AccessToken) ? "No access token set" : "Access token is set"));
         m.Add(Disabled("Controls lights, switches, fans, covers, scenes, scripts; reads doors, locks, thermostats"));
+        m.Add(new NativeMenuItem("Yell") { Menu = BuildYellSubmenu() });
+        return m;
+    }
+
+    private NativeMenu BuildYellSubmenu()
+    {
+        var m = new NativeMenu();
+        var cfg = _config.HomeAssistant;
+
+        var enabled = new NativeMenuItem("Enabled")
+        {
+            ToggleType = NativeMenuItemToggleType.CheckBox,
+            IsChecked = cfg.YellEnabled,
+        };
+        enabled.Click += (_, _) =>
+        {
+            cfg.YellEnabled = !cfg.YellEnabled;
+            SaveConfig($"Yell {(cfg.YellEnabled ? "enabled" : "disabled")}");
+        };
+        m.Add(enabled);
+
+        m.Add(Action("Set script…", () => _ = SetIntegrationValueAsync("Yell", "script (e.g. script.say_greeting)", masked: false, v => cfg.YellScript = v)));
+        m.Add(Action("Set intro…", () => _ = SetIntegrationValueAsync("Yell", "intro, spoken before your words", masked: false, v => cfg.YellIntro = v)));
+        m.Add(Action("Set mute entity…", () => _ = SetIntegrationValueAsync("Yell", "mute entity (no yelling while it is on)", masked: false, v => cfg.YellDisabledBy = v)));
+        m.Add(Disabled(cfg.YellScript.Length == 0 ? "No script set" : $"Script: {cfg.YellScript}"));
+        if (cfg.YellDisabledBy.Length > 0) m.Add(Disabled($"Muted while {cfg.YellDisabledBy} is on"));
+        m.Add(Disabled("Say \"yell dinner is ready\" — spoken out loud, no task created"));
         return m;
     }
 

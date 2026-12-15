@@ -92,6 +92,42 @@ public sealed class HomeAssistantClient : IDisposable
         Check(resp, $"POST /{path}");
     }
 
+    /// <summary>Speaks the configured intro followed by <paramref name="words"/>.</summary>
+    public Task<bool> YellAsync(string words, CancellationToken ct = default) =>
+        SpeakAsync(_config.YellIntro.Length == 0 ? words : $"{_config.YellIntro} {words}", ct);
+
+    /// <summary>Speaks <paramref name="message"/> through the configured yell script. Returns false
+    /// when the configured "disabled by" entity is on, so nothing was said.</summary>
+    public async Task<bool> SpeakAsync(string message, CancellationToken ct = default)
+    {
+        var script = _config.YellScript;
+        if (DomainOf(script) != "script")
+            throw new HomeAssistantApiException($"Yell script \"{script}\" isn't a script entity (expected script.something).");
+
+        if (_config.YellDisabledBy.Length > 0 && await GetStateAsync(_config.YellDisabledBy, ct) == "on")
+            return false;
+
+        // script.turn_on answers 200 even for a script that doesn't exist, so check first.
+        await GetStateAsync(script, ct);
+
+        // turn_on rather than calling the script directly: a direct call only returns once the
+        // script has finished, which for a speech script can outlast our timeout.
+        using var resp = await _http.PostAsJsonAsync("api/services/script/turn_on",
+            new { entity_id = script, variables = new { message, person = "n/a" } }, ct);
+        Check(resp, "POST /api/services/script/turn_on");
+        return true;
+    }
+
+    private async Task<string?> GetStateAsync(string entityId, CancellationToken ct)
+    {
+        using var resp = await _http.GetAsync($"api/states/{Uri.EscapeDataString(entityId)}", ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+            throw new HomeAssistantApiException($"Home Assistant has no entity {entityId}.");
+        Check(resp, $"GET /api/states/{entityId}");
+        var root = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync(ct));
+        return root.TryGetProperty("state", out var s) ? s.GetString() : null;
+    }
+
     public async Task<string> TestAsync(CancellationToken ct = default)
     {
         try

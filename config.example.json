@@ -70,7 +70,11 @@
     "enabled": false,
     "baseUrl": "http://homeassistant.local:8123",
     "accessToken": "paste-a-long-lived-access-token-from-your-HA-profile",
-    "timeoutSeconds": 8
+    "timeoutSeconds": 8,
+    "yellEnabled": false,
+    "yellScript": "script.say_greeting",
+    "yellIntro": "I have been instructed to yell",
+    "yellDisabledBy": ""
   },
   "sonarr": {
     "enabled": false,

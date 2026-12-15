@@ -74,6 +74,18 @@ public sealed class WebhookServer : IAsyncDisposable
         return words.Length <= 6 && words.Any(w => w.Trim('.', ',', '?', '!', '\'', '"').EndsWith("status", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>The words to yell when the utterance starts with "yell" ("Yell, dinner is ready"),
+    /// otherwise null. A bare "yell" has nothing to say, so it's null too.</summary>
+    internal static string? YellText(string? transcription)
+    {
+        var text = transcription?.Trim() ?? "";
+        if (!text.StartsWith("yell", StringComparison.OrdinalIgnoreCase)) return null;
+        var rest = text[4..];
+        if (rest.Length == 0 || char.IsLetterOrDigit(rest[0]) || rest[0] is '\'' or '’' or '-') return null;
+        rest = rest.TrimStart(' ', '\t', '\r', '\n', ',', '.', ':', ';', '!', '?', '…', '—', '–', '-');
+        return rest.Length == 0 ? null : rest;
+    }
+
     /// <summary>A port still held by a previous instance (a quick restart) usually frees up within
     /// seconds, so binding is retried a few times before giving up.</summary>
     private const int BindAttempts = 5;
@@ -319,6 +331,31 @@ public sealed class WebhookServer : IAsyncDisposable
         }
     }
 
+    /// <summary>Says the words through Home Assistant. No task is created; a failure is reported to
+    /// the sender as a 502, like any other undelivered webhook.</summary>
+    private async Task<IResult> YellAsync(string remote, string words)
+    {
+        try
+        {
+            using var ha = new HomeAssistantClient(_config.HomeAssistant);
+            var yelled = await ha.YellAsync(words, CancellationToken.None);
+            _log.Info(yelled
+                ? $"Yell from {remote}: \"{words}\" — no task created"
+                : $"Yell from {remote} skipped: {_config.HomeAssistant.YellDisabledBy} is on");
+            await SendWebhookReceiptAsync(yelled ? $"Yelled, {words}" : $"Yell Skipped, {_config.HomeAssistant.YellDisabledBy} is on");
+            return Results.Json(new { ok = true, data = new { yelled } });
+        }
+        catch (Exception ex) when (ex is HomeAssistantApiException or HttpRequestException or TaskCanceledException
+            or System.Text.Json.JsonException or UriFormatException)
+        {
+            _log.Error($"Yell failed: \"{words}\"", ex);
+            WebhookFailed?.Invoke($"Yell failed: {ex.Message}");
+            await SendWebhookReceiptAsync($"Yell Failed, {ex.Message}");
+            return Results.Json(new { ok = false, error = new { message = ex.Message } },
+                statusCode: StatusCodes.Status502BadGateway);
+        }
+    }
+
     private async Task<IResult> ProcessPayloadAsync(CancellationToken ct, string remote, PebblePayload payload, IFormFile? audioFile)
     {
         // Pebble normally transcribes on-device; this only fires for a genuinely audio-only
@@ -387,6 +424,9 @@ public sealed class WebhookServer : IAsyncDisposable
             await SendWebhookReceiptAsync($"Status\n{statusReport()}");
             return Results.Json(new { ok = true, data = new { status = true } });
         }
+
+        if (_config.HomeAssistant.CanYell && YellText(payload.Transcription) is { } yell)
+            return await YellAsync(remote, yell);
 
         SpTaskRequest taskReq;
         try

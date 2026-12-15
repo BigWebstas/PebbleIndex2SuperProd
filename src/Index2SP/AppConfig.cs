@@ -330,6 +330,23 @@ public sealed class AppConfig
 
         /// <summary>Seconds to wait before giving up. Clamped 2–30.</summary>
         public int TimeoutSeconds { get; set; } = 8;
+
+        /// <summary>"Yell dinner is ready" runs <see cref="YellScript"/> to say it out loud instead
+        /// of creating a task. Needs <see cref="Enabled"/> too.</summary>
+        public bool YellEnabled { get; set; } = false;
+
+        /// <summary>Script that speaks its <c>message</c> variable, e.g. "script.say_greeting".</summary>
+        public string YellScript { get; set; } = "";
+
+        /// <summary>Spoken before the yelled words. Blank = just the words.</summary>
+        public string YellIntro { get; set; } = "I have been instructed to yell";
+
+        /// <summary>Optional entity that mutes yelling while it is "on", e.g.
+        /// "input_boolean.automation_disabler". Blank = never muted.</summary>
+        public string YellDisabledBy { get; set; } = "";
+
+        [JsonIgnore]
+        public bool CanYell => Enabled && YellEnabled && !string.IsNullOrWhiteSpace(YellScript) && !string.IsNullOrWhiteSpace(AccessToken);
     }
 
     public SonarrConfig Sonarr { get; set; } = new();
@@ -892,6 +909,9 @@ public sealed class AppConfig
         HomeAssistant.TimeoutSeconds = Math.Clamp(HomeAssistant.TimeoutSeconds, 2, 30);
         if (string.IsNullOrWhiteSpace(HomeAssistant.BaseUrl)) HomeAssistant.BaseUrl = "http://homeassistant.local:8123";
         HomeAssistant.BaseUrl = HomeAssistant.BaseUrl.TrimEnd('/');
+        HomeAssistant.YellScript = (HomeAssistant.YellScript ?? "").Trim();
+        HomeAssistant.YellIntro = (HomeAssistant.YellIntro ?? "").Trim();
+        HomeAssistant.YellDisabledBy = (HomeAssistant.YellDisabledBy ?? "").Trim();
         Sonarr ??= new SonarrConfig();
         Radarr ??= new RadarrConfig();
         foreach (var arr in new ArrConfig[] { Sonarr, Radarr })
