@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Index timeline</title>
+<link rel="icon" href="data:,">
+<style nonce="{{nonce}}">
+:root{color-scheme:light dark;
+  --bg:light-dark(#fff,#0f1720);--ink:light-dark(#10223a,#e8eef5);--soft:light-dark(#55657a,#9dacbd);
+  --line:light-dark(#d5dde6,#2b3948);--head:light-dark(#4fb3e8,#123d5a);--headink:light-dark(#10223a,#e8f5fd);
+  --bad:light-dark(#b3261e,#ff9a8f);--wait:light-dark(#8a5200,#ffc46b)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
+header,main{padding-inline:max(5vw,16px)}
+header{background:var(--head);color:var(--headink);padding-block:28px 20px}
+header>*,main>*{max-width:860px;margin-inline:auto}
+h1{font-size:clamp(32px,5vw,44px);line-height:1.05;margin-block:0 18px;letter-spacing:-.02em}
+form{display:flex;flex-wrap:wrap;gap:10px}
+input,select,button{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px}
+input{flex:1 1 220px}button{cursor:pointer}
+:focus-visible{outline:3px solid #ff7a1a;outline-offset:2px}
+main{padding-block:8px 64px}
+h2{font-size:22px;line-height:1.2;margin-block:32px 4px}
+ol{list-style:none;padding:0;margin-block:0}
+.entry{display:grid;grid-template-columns:5.5em minmax(0,1fr);border-bottom:1px solid var(--line);padding-block:16px}
+time{color:var(--soft);font-variant-numeric:tabular-nums}
+.said{margin:0;font-size:18px;overflow-wrap:anywhere}
+.none{color:var(--soft);font-style:italic}
+.done{list-style:none;padding:0;margin:8px 0 0}
+.done li{display:grid;grid-template-columns:8.5em minmax(0,1fr);padding-block:2px}
+.kind{color:var(--soft)}
+.what{overflow-wrap:anywhere;white-space:pre-line}
+.failed .what{color:var(--bad)}.queued .what{color:var(--wait)}
+.meta{margin:8px 0 0;font-size:14px;color:var(--soft)}
+#note{padding-block:40px;color:var(--soft)}
+#more{margin-top:24px;display:block}
+[hidden]{display:none!important}
+@media(max-width:560px){.entry{grid-template-columns:minmax(0,1fr)}.done li{grid-template-columns:minmax(0,1fr);padding-block:4px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Index timeline</h1>
+  <form id="filters" role="search">
+    <input id="q" type="search" placeholder="Search what was said or done" aria-label="Search">
+    <select id="kind" aria-label="Show">
+      <option value="">Everything</option>
+      <option value="failed">Problems only</option>
+    </select>
+  </form>
+</header>
+<main>
+  <div id="list"></div>
+  <p id="note" role="status">Loading…</p>
+  <button id="more" type="button" hidden>Show older</button>
+</main>
+<script nonce="{{nonce}}">
+{
+const KINDS = {task:'Task', note:'Joplin note', event:'Calendar', message:'Message', search:'Web search', question:'Question',
+  media:'Sonarr / Radarr', home:'Home Assistant', timer:'Timer', yell:'Yell', status:'Status', test:'Test event', error:'Not handled'};
+const $ = id => document.getElementById(id);
+const url = location.pathname.replace(/\/+$/, '') + '/data';
+for (const [value, label] of Object.entries(KINDS)) $('kind').add(new Option(label, value));
+
+const make = (tag, cls, text) => {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text != null) el.textContent = text;
+  return el;
+};
+const clock = d => d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+const day = d => {
+  const now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+};
+
+let entries = [], more = false, request = 0;
+
+function row(e) {
+  const at = new Date(e.at), li = make('li', 'entry'), body = make('div');
+  const time = make('time', '', clock(at));
+  time.dateTime = e.at;
+  time.title = at.toLocaleString();
+  body.append(e.transcription ? make('p', 'said', e.transcription) : make('p', 'said none', e.hasAudio ? 'Audio without a transcription' : 'Nothing was said'));
+  const done = make('ul', 'done');
+  for (const a of e.actions) {
+    const item = make('li', a.state);
+    const prefix = a.state === 'failed' ? 'Failed: ' : a.state === 'queued' ? 'Queued for retry: ' : '';
+    item.append(make('span', 'kind', KINDS[a.kind] || a.kind), make('span', 'what', prefix + a.text));
+    done.append(item);
+  }
+  if (!e.actions.length) done.append(make('li', 'none', e.failed ? 'Failed before anything was done' : 'No action taken'));
+  body.append(done);
+  const meta = [`Handled in ${(e.durationMs / 1000).toFixed(1)} s`];
+  if (e.client) meta.unshift(`From ${e.client}`);
+  // Only worth saying when the note arrived noticeably later than it was spoken.
+  if (e.recordedAt && at - new Date(e.recordedAt) > 120000) meta.push(`recorded ${new Date(e.recordedAt).toLocaleString()}`);
+  body.append(make('p', 'meta', meta.join(', ')));
+  li.append(time, body);
+  return li;
+}
+
+function draw() {
+  const out = document.createDocumentFragment();
+  let current, ol;
+  for (const e of entries) {
+    const label = day(new Date(e.at));
+    if (label !== current) {
+      current = label;
+      ol = make('ol');
+      out.append(make('h2', '', label), ol);
+    }
+    ol.append(row(e));
+  }
+  $('list').replaceChildren(out);
+  $('more').hidden = !more;
+  note(entries.length ? '' : $('q').value || $('kind').value ? 'Nothing matches. Try a different search or show everything.' : 'Nothing yet. The next note you record will appear here.');
+}
+function note(text) { $('note').textContent = text; $('note').hidden = !text; }
+
+async function fetchPage(extra) {
+  const res = await fetch(url + '?' + new URLSearchParams({q: $('q').value, kind: $('kind').value, ...extra}));
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+async function load(mode) {
+  const mine = mode === 'new' ? request : ++request;
+  const newest = entries[0]?.id, oldest = entries.at(-1)?.id;
+  try {
+    const page = await fetchPage(mode === 'older' ? {before: oldest} : mode === 'new' && newest ? {after: newest, limit: 200} : {});
+    if (mine !== request) return;   // the filters changed while this was loading
+    if (mode === 'older') { entries = entries.concat(page.entries); more = page.more; }
+    else if (mode === 'new' && newest) {
+      if (!page.entries.length && $('note').hidden) return;
+      entries = page.entries.concat(entries);
+    }
+    else { entries = page.entries; more = page.more; }
+    draw();
+  } catch {
+    if (mine === request) note('Can’t reach Index2SP right now. Retrying shortly.');
+  }
+}
+
+let typing;
+$('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(load, 250); });
+$('kind').addEventListener('change', () => load());
+$('filters').addEventListener('submit', e => { e.preventDefault(); load(); });
+$('more').addEventListener('click', () => load('older'));
+setInterval(() => { if (!document.hidden) load('new'); }, 15000);
+load();
+}
+</script>
+</body>
+</html>

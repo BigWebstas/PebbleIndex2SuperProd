@@ -122,6 +122,12 @@ Two setups need an extra step first:
   to Telegram (its own chat, or the Webhook receipt one if blank), is spoken if **Yell** is set
   up, and is logged, along with the time left every minute (every ten while over an hour remains).
   Timers survive an app restart. No task is created, and the AI classifier isn't needed.
+- **Timeline page** — enable **Timeline page** in the tray and set a password (12+ characters).
+  Every webhook from then on is kept for `retentionDays` (90) with its transcription and each
+  action it led to, including failures, and shown at `http://127.0.0.1:8787/timeline`: searchable,
+  filterable, read-only. Sign in with any user name. To publish it with IIS, see
+  [`reverse-proxy/`](reverse-proxy/README.md#timeline-page). The history is plain text in
+  `timeline.jsonl` beside `config.json`.
 - **Sonarr / Radarr** — paste each app's URL and API key (Settings → General) in the tray. "Add
   Severance to Sonarr" or "get me the movie Dune" adds the first match, monitored and searched,
   to the first root folder and quality profile (override both in `config.json`). A title already

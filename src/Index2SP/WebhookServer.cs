@@ -67,6 +67,14 @@ public sealed class WebhookServer : IAsyncDisposable
     /// <summary>Spoken timers (owned by the tray, so they outlive a listener restart). Null disables them.</summary>
     public TimerManager? Timers { get; set; }
 
+    /// <summary>History behind the timeline page (owned by the tray). Null records nothing.</summary>
+    public TimelineStore? Timeline { get; set; }
+
+    /// <summary>The timeline entry of the webhook being processed, reachable from every step it runs.</summary>
+    private readonly AsyncLocal<TimelineEntry?> _entry = new();
+
+    private void Note(string kind, string text, bool ok = true) => _entry.Value?.Add(kind, text, ok ? "ok" : "failed");
+
     /// <summary>A short utterance containing "status" — "status", "what's the status", "service
     /// status". Capped at six words so a task like "check the order status with the bank today"
     /// still becomes a task.</summary>
@@ -158,6 +166,9 @@ public sealed class WebhookServer : IAsyncDisposable
         // Cast to Delegate so the returned IResult is written to the response
         // (a bare method group binds as RequestDelegate and discards it).
         app.MapPost(_webhookPath, (Delegate)HandleWebhookAsync);
+
+        if (!string.Equals(_webhookPath, TimelineSite.Path, StringComparison.OrdinalIgnoreCase))
+            TimelineSite.Map(app, _config, _log, () => Timeline);
 
         // Any other path -> 404 with a hint (helps while wiring up the tunnel).
         app.MapFallback(() => Results.Json(
@@ -345,6 +356,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Info(yelled
                 ? $"Yell from {remote}: \"{words}\" — no task created"
                 : $"Yell from {remote} skipped: {_config.HomeAssistant.YellDisabledBy} is on");
+            Note("yell", yelled ? words : $"Skipped, {_config.HomeAssistant.YellDisabledBy} is on");
             await SendWebhookReceiptAsync(yelled ? $"Yelled, {words}" : $"Yell Skipped, {_config.HomeAssistant.YellDisabledBy} is on");
             return Results.Json(new { ok = true, data = new { yelled } });
         }
@@ -353,6 +365,7 @@ public sealed class WebhookServer : IAsyncDisposable
         {
             _log.Error($"Yell failed: \"{words}\"", ex);
             WebhookFailed?.Invoke($"Yell failed: {ex.Message}");
+            Note("yell", ex.Message, ok: false);
             await SendWebhookReceiptAsync($"Yell Failed, {ex.Message}");
             return Results.Json(new { ok = false, error = new { message = ex.Message } },
                 statusCode: StatusCodes.Status502BadGateway);
@@ -360,6 +373,35 @@ public sealed class WebhookServer : IAsyncDisposable
     }
 
     private async Task<IResult> ProcessPayloadAsync(CancellationToken ct, string remote, PebblePayload payload, IFormFile? audioFile)
+    {
+        if (!_config.Timeline.Enabled || Timeline is not { } timeline)
+            return await RunPayloadAsync(ct, remote, payload, audioFile);
+
+        var entry = new TimelineEntry
+        {
+            At = DateTimeOffset.UtcNow,
+            RecordedAt = payload.RecordedAt,
+            Client = payload.Client,
+            Transcription = payload.Transcription,
+            HasAudio = payload.HasAudio,
+            Failed = true,   // until it finishes without throwing
+        };
+        _entry.Value = entry;
+        try
+        {
+            var result = await RunPayloadAsync(ct, remote, payload, audioFile);
+            entry.Failed = result is IStatusCodeHttpResult { StatusCode: >= 400 };
+            return result;
+        }
+        finally
+        {
+            _entry.Value = null;
+            entry.DurationMs = (long)(DateTimeOffset.UtcNow - entry.At).TotalMilliseconds;
+            timeline.Add(entry, _config.Timeline.RetentionDays);
+        }
+    }
+
+    private async Task<IResult> RunPayloadAsync(CancellationToken ct, string remote, PebblePayload payload, IFormFile? audioFile)
     {
         // Pebble normally transcribes on-device; this only fires for a genuinely audio-only
         // webhook, and never overrides a transcription Pebble already sent.
@@ -396,6 +438,7 @@ public sealed class WebhookServer : IAsyncDisposable
                 {
                     _log.Info($"Whisper ASR transcribed audio from {remote} ({uploadMemory.Length} bytes): \"{text}\"");
                     payload = payload with { Transcription = text };
+                    if (_entry.Value is { } entry) entry.Transcription = text;
                 }
                 else
                 {
@@ -418,17 +461,23 @@ public sealed class WebhookServer : IAsyncDisposable
         {
             _log.Info($"Connectivity-test webhook from {remote} — notifying, no task created");
             TestEventReceived?.Invoke(remote);
+            Note("test", "Connectivity test received");
             return Results.Json(new { ok = true, data = new { test = true, message = "test event received" } });
         }
 
         // Before the status check, which would otherwise claim "timer status".
         if (_config.Timers.Enabled && Timers?.TryHandle(payload.Transcription) is { } timerReply)
+        {
+            Note("timer", timerReply);
             return Results.Json(new { ok = true, data = new { timer = timerReply } });
+        }
 
         if (StatusReport is { } statusReport && IsStatusRequest(payload.Transcription))
         {
             _log.Info($"Status request from {remote} — replying with service status, no task created");
-            await SendWebhookReceiptAsync($"Status\n{statusReport()}");
+            var report = statusReport();
+            Note("status", report);
+            await SendWebhookReceiptAsync($"Status\n{report}");
             return Results.Json(new { ok = true, data = new { status = true } });
         }
 
@@ -443,6 +492,7 @@ public sealed class WebhookServer : IAsyncDisposable
         catch (PayloadConverter.ConversionException ex)
         {
             _log.Warn($"Nothing to create: {ex.Message}");
+            Note("error", ex.Message, ok: false);
             WebhookFailed?.Invoke(ex.Message);
             return Results.Json(new { ok = false, error = new { message = ex.Message } },
                 statusCode: StatusCodes.Status422UnprocessableEntity);
@@ -531,6 +581,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Info($"Created Super Productivity task{(result.TaskId is null ? "" : $" {result.TaskId}")}" +
                       $"{(result.ViaSuperSync ? " via SuperSync" : "")}: \"{task.Title}\"");
             TaskCreated?.Invoke(task.Title, result.TaskId);
+            Note("task", task.Title);
             return new TaskOutcome(task.Title, result.TaskId, false, null);
         }
         catch (SpApiException ex) when (ex.Permanent)
@@ -538,6 +589,7 @@ public sealed class WebhookServer : IAsyncDisposable
             // Retrying the same request can't help (bad token, rejected body) — fail loudly.
             _log.Error($"Super Productivity rejected task \"{task.Title}\" — not queued", ex);
             WebhookFailed?.Invoke(ex.Message);
+            Note("task", $"{task.Title} ({ex.Message})", ok: false);
             return new TaskOutcome(task.Title, null, false, ex.Message);
         }
         catch (Exception ex) when (ex is SpApiException or HttpRequestException or TaskCanceledException)
@@ -546,6 +598,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Warn($"Could not deliver task \"{task.Title}\" now ({ex.Message}) — queuing for retry");
             _outbox.Enqueue(task);
             TaskQueued?.Invoke(task.Title);
+            _entry.Value?.Add("task", task.Title, "queued");
             return new TaskOutcome(task.Title, null, true, null);
         }
     }
@@ -686,6 +739,8 @@ public sealed class WebhookServer : IAsyncDisposable
             else if (result.IsQuestion && !webSearchSent && result.QuestionText is not null)
                 questionReceipt = await AnswerQuestionAsync(result.QuestionText);
 
+            if (questionReceipt is not null) Note("question", questionReceipt["Question, ".Length..]);
+
             string? homeReceipt = null;
             if (result.HomeAction is not null && result.HomeEntityIds is { Count: > 0 })
                 homeReceipt = await CallHomeAssistantAsync(result.HomeAction, result.HomeEntityIds, homeEntities);
@@ -755,11 +810,13 @@ public sealed class WebhookServer : IAsyncDisposable
             using var joplin = new JoplinClient(_config.Joplin);
             await joplin.CreateNoteAsync(title, body, tagTitles, CancellationToken.None);
             _log.Info($"Sent note to Joplin: \"{title}\"" + (tagTitles is { Count: > 0 } ? $" [{string.Join(',', tagTitles)}]" : ""));
+            Note("note", title);
             return true;
         }
         catch (Exception ex) when (ex is JoplinApiException or HttpRequestException or TaskCanceledException)
         {
             _log.Warn($"Could not send note to Joplin: {ex.Message}");
+            Note("note", ex.Message, ok: false);
             return false;
         }
     }
@@ -777,11 +834,13 @@ public sealed class WebhookServer : IAsyncDisposable
             using var calendar = new GoogleCalendarClient(_config.GoogleCalendar);
             await calendar.CreateEventAsync(title, description, start, end, allDay, CancellationToken.None);
             _log.Info($"Created Google Calendar event: \"{title}\" at {start:yyyy-MM-dd HH:mm zzz}" + (allDay ? " (all day)" : ""));
+            Note("event", $"{title}, {start.ToString(allDay ? "ddd d MMM yyyy" : "ddd d MMM yyyy HH:mm")}");
             return true;
         }
         catch (Exception ex) when (ex is GoogleCalendarApiException or HttpRequestException or TaskCanceledException)
         {
             _log.Warn($"Could not create Google Calendar event: {ex.Message}");
+            Note("event", ex.Message, ok: false);
             return false;
         }
     }
@@ -797,6 +856,7 @@ public sealed class WebhookServer : IAsyncDisposable
         if (answer is null)
         {
             _log.Warn($"Question not answered: no answer for \"{question}\"");
+            Note("question", "No answer came back", ok: false);
             return null;
         }
 
@@ -838,10 +898,12 @@ public sealed class WebhookServer : IAsyncDisposable
                     await ha.CallAsync(id, action, CancellationToken.None);
                     done.Add(entities.FirstOrDefault(e => e.Id == id)?.Name ?? id);
                     _log.Info($"Home Assistant: {action} {id}");
+                    Note("home", $"{action.Replace('_', ' ')}: {done[^1]}");
                 }
                 catch (Exception ex) when (ex is HomeAssistantApiException or HttpRequestException or TaskCanceledException)
                 {
                     _log.Warn($"Home Assistant {action} {id} failed: {ex.Message}");
+                    Note("home", $"{action.Replace('_', ' ')}: {id} ({ex.Message})", ok: false);
                 }
             }
         }
@@ -882,6 +944,7 @@ public sealed class WebhookServer : IAsyncDisposable
             if (added is null)
             {
                 _log.Warn($"{(series ? "Sonarr" : "Radarr")}: no match found for \"{title}\"");
+                Note("media", $"No match found for {title}", ok: false);
                 return null;
             }
 
@@ -889,12 +952,14 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Info(added.AlreadyInLibrary
                 ? $"{(series ? "Sonarr" : "Radarr")}: \"{label}\" is already in the library"
                 : $"Added to {(series ? "Sonarr" : "Radarr")}: \"{label}\"");
+            Note("media", $"{label} {(added.AlreadyInLibrary ? "is already in the library" : "added")}");
             // Names the title Sonarr/Radarr actually matched, not the spoken one.
             return $"{(series ? "Show" : "Movie")} {(added.AlreadyInLibrary ? "Already In Library" : "Added")}, {added.Title}";
         }
         catch (Exception ex) when (ex is ArrApiException or HttpRequestException or TaskCanceledException)
         {
             _log.Warn($"Could not add \"{title}\" to {(series ? "Sonarr" : "Radarr")}: {ex.Message}");
+            Note("media", $"{title} ({ex.Message})", ok: false);
             return null;
         }
     }
@@ -925,6 +990,7 @@ public sealed class WebhookServer : IAsyncDisposable
         if (summary is null)
         {
             _log.Warn($"Web search skipped sending: no summary for \"{query}\"");
+            Note("search", $"No result for {query}", ok: false);
             return false;
         }
 
@@ -933,7 +999,9 @@ public sealed class WebhookServer : IAsyncDisposable
         if (_config.WebSearch.SendDelaySeconds > 0)
             await Task.Delay(TimeSpan.FromSeconds(_config.WebSearch.SendDelaySeconds), CancellationToken.None);
 
-        return await SendTelegramMessageAsync(_config.WebSearch.ChatId, $"🔍 {query}\n\n{summary}");
+        var sent = await SendTelegramMessageAsync(_config.WebSearch.ChatId, $"🔍 {query}\n\n{summary}");
+        Note("search", sent ? $"{query}\n{summary}" : $"Couldn't send the result for {query} to Telegram", sent);
+        return sent;
     }
 
     /// <summary>
@@ -982,6 +1050,7 @@ public sealed class WebhookServer : IAsyncDisposable
             if (matches.Count == 0)
             {
                 _log.Warn($"Beeper message skipped: no chat found matching \"{recipient}\"");
+                Note("message", $"No chat found for {recipient}", ok: false);
                 await SendTelegramMessageAsync(_config.WebhookReceipt.ChatId, $"No chat found: {recipient}");
                 return false;
             }
@@ -994,6 +1063,7 @@ public sealed class WebhookServer : IAsyncDisposable
                 {
                     _log.Warn($"Beeper message skipped: \"{recipient}\" has no {platform} chat " +
                               $"(has: {string.Join(", ", matches.Select(m => m.Network))}) — not sending");
+                    Note("message", $"{recipient} has no {platform} chat", ok: false);
                     return false;
                 }
             }
@@ -1002,17 +1072,20 @@ public sealed class WebhookServer : IAsyncDisposable
             {
                 _log.Warn($"Beeper message skipped: \"{recipient}\" matches {candidates.Count} chats " +
                           $"({string.Join(", ", candidates.Select(m => $"{m.Title} [{m.Network}]"))}) — ambiguous, not sending");
+                Note("message", $"{recipient} matches {candidates.Count} chats, so nothing was sent", ok: false);
                 return false;
             }
 
             var chat = candidates[0];
             await beeper.SendMessageAsync(chat.ChatId, text, CancellationToken.None);
             _log.Info($"Sent Beeper message to {chat.Title} [{chat.Network}]: \"{text}\"");
+            Note("message", $"To {chat.Title} on {chat.Network}: {text}");
             return true;
         }
         catch (Exception ex) when (ex is BeeperApiException or HttpRequestException or TaskCanceledException)
         {
             _log.Warn($"Could not send Beeper message to \"{recipient}\": {ex.Message}");
+            Note("message", $"To {recipient} ({ex.Message})", ok: false);
             return false;
         }
     }
@@ -1135,7 +1208,7 @@ public sealed class WebhookServer : IAsyncDisposable
         return CryptographicOperations.FixedTimeEquals(receivedSig, hmac.GetHashAndReset());
     }
 
-    private static bool FixedTimeEquals(string a, string b)
+    internal static bool FixedTimeEquals(string a, string b)
     {
         var ba = Encoding.UTF8.GetBytes(a);
         var bb = Encoding.UTF8.GetBytes(b);

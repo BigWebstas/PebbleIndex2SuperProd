@@ -29,6 +29,7 @@ public sealed class TrayController : IDisposable
     private AiTaskClassifier _classifier;
     private WebhookServer? _server;
     private readonly TimerManager _timers;
+    private readonly TimelineStore _timeline;
     private LogWindow? _logWindow;
     private SuperProductivityClient? _healthSpClient;
 
@@ -150,6 +151,7 @@ public sealed class TrayController : IDisposable
         _outbox.ItemFailed += OnOutboxFailed;
         _timers = new TimerManager(AppConfig.ConfigDirectory, log, message => TimerAnnouncer.AnnounceAsync(_config, _log, message));
         _timers.Start();
+        _timeline = new TimelineStore(AppConfig.ConfigDirectory, log);
 
         _tray = new TrayIcon
         {
@@ -277,6 +279,7 @@ public sealed class TrayController : IDisposable
         menu.Add(new NativeMenuItem(FeatureTitle("Web search", _config.WebSearch.Enabled)) { Menu = BuildWebSearchSubmenu() });
         menu.Add(new NativeMenuItem(FeatureTitle("Webhook receipt", _config.WebhookReceipt.Enabled)) { Menu = BuildWebhookReceiptSubmenu() });
         menu.Add(new NativeMenuItem(FeatureTitle("Timers", _config.Timers.Enabled)) { Menu = BuildTimersSubmenu() });
+        menu.Add(new NativeMenuItem(FeatureTitle("Timeline page", _config.Timeline.Enabled)) { Menu = BuildTimelineSubmenu() });
         menu.Add(new NativeMenuItemSeparator());
 
         menu.Add(new NativeMenuItem("Settings") { Menu = BuildSettingsSubmenu() });
@@ -1363,6 +1366,51 @@ public sealed class TrayController : IDisposable
         return m;
     }
 
+    private NativeMenu BuildTimelineSubmenu()
+    {
+        var m = new NativeMenu();
+        var cfg = _config.Timeline;
+
+        var enabled = new NativeMenuItem("Enabled")
+        {
+            ToggleType = NativeMenuItemToggleType.CheckBox,
+            IsChecked = cfg.Enabled,
+        };
+        enabled.Click += (_, _) =>
+        {
+            cfg.Enabled = !cfg.Enabled;
+            SaveConfig($"Timeline {(cfg.Enabled ? "enabled" : "disabled")}");
+        };
+        m.Add(enabled);
+
+        m.Add(Action(cfg.Password.Length == 0 ? "Set password…" : "Change password…", () => _ = SetTimelinePasswordAsync()));
+        if (cfg.IsServed)
+        {
+            var host = _config.ListenAddress is "0.0.0.0" or "::" or "*" ? "127.0.0.1" : _config.ListenAddress;
+            m.Add(Action("Open timeline", () => OpenPath($"http://{host}:{_config.Port}{TimelineSite.Path}")));
+        }
+        else
+        {
+            m.Add(Disabled("Page is off until it's enabled and has a password"));
+        }
+        m.Add(Disabled($"Keeps {cfg.RetentionDays} days of webhooks and what they did"));
+        return m;
+    }
+
+    private async Task SetTimelinePasswordAsync()
+    {
+        const int min = AppConfig.TimelineConfig.MinPasswordLength;
+        var value = (await InputDialog.ShowAsync("Timeline password", $"Password for the timeline page, at least {min} characters.", masked: true))?.Trim();
+        if (string.IsNullOrEmpty(value)) return;
+        if (value.Length < min)
+        {
+            Notify("Password not changed", $"It needs at least {min} characters.", NotifyKind.Error, force: true);
+            return;
+        }
+        _config.Timeline.Password = value;
+        SaveConfig("Timeline password updated");
+    }
+
     // ---- server lifecycle --------------------------------------------
 
     private async Task StartServerAsync(bool initial = false)
@@ -1376,6 +1424,7 @@ public sealed class TrayController : IDisposable
             _server.TestEventReceived += OnTestEventReceived;
             _server.StatusReport = BuildStatusReport;
             _server.Timers = _timers;
+            _server.Timeline = _timeline;
             await _server.StartAsync();
             RefreshTray();
             if (!initial) Notify("Listener started", StatusLine(), NotifyKind.Info);

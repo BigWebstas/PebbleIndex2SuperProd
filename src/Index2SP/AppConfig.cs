@@ -172,6 +172,30 @@ public sealed class AppConfig
         public string ChatId { get; set; } = "";
     }
 
+    public TimelineConfig Timeline { get; set; } = new();
+
+    /// <summary>
+    /// Optional: keep a history of every webhook and what it led to, shown on a read-only page at
+    /// /timeline on the webhook listener. Nothing is recorded while disabled, and the page isn't
+    /// served until a password is set.
+    /// </summary>
+    public sealed class TimelineConfig
+    {
+        public const int MinPasswordLength = 12;
+
+        public bool Enabled { get; set; } = false;
+
+        /// <summary>Password for the page (any user name). At least 12 characters.</summary>
+        [JsonConverter(typeof(SecretJsonConverter))]
+        public string Password { get; set; } = "";
+
+        /// <summary>Days of history to keep. Clamped 1–3650.</summary>
+        public int RetentionDays { get; set; } = 90;
+
+        [JsonIgnore]
+        public bool IsServed => Enabled && Password is { Length: >= MinPasswordLength };
+    }
+
     public TelegramConfig Telegram { get; set; } = new();
 
     /// <summary>
@@ -1027,6 +1051,9 @@ public sealed class AppConfig
         WebSearch.SendDelaySeconds = Math.Clamp(WebSearch.SendDelaySeconds, 0, 60);
         WebhookReceipt ??= new WebhookReceiptConfig();
         Timers ??= new TimersConfig();
+        Timeline ??= new TimelineConfig();
+        Timeline.Password = Timeline.Password?.Trim() ?? "";
+        Timeline.RetentionDays = Math.Clamp(Timeline.RetentionDays, 1, 3650);
         Telegram ??= new TelegramConfig();
         Telegram.TimeoutSeconds = Math.Clamp(Telegram.TimeoutSeconds, 2, 30);
         SuperProductivity ??= new SuperProductivityConfig();

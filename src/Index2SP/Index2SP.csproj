@@ -22,6 +22,10 @@
     <InternalsVisibleTo Include="Index2SP.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="timeline.html" LogicalName="timeline.html" />
+  </ItemGroup>
+
   <!-- Single self-extracting exe for both variants when publishing with a RuntimeIdentifier
        (Avalonia/Skia ship native libs via NuGet, so they must be bundled even for the
        framework-dependent build). -->

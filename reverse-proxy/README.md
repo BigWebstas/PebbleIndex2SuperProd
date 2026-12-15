@@ -19,3 +19,20 @@ than that and would otherwise reject uploads before Index2SP ever sees them.
 Point Pebble's webhook at `https://<your-domain><webhookPath>` once the proxy is up, same as
 the [tunnel setup](../README.md#set-up) — the choice between tunnel and reverse proxy doesn't
 change anything else in Index2SP's own configuration.
+
+## Timeline page
+
+The optional [timeline page](../README.md#configure) lives at `/timeline` on the same listener.
+[`iis-timeline-web.config`](iis-timeline-web.config) publishes just that page as its own IIS site
+(own hostname, HTTPS), keeping the webhook separate; follow the comments in the file.
+
+The webhook configs and tunnels above forward every path, so once the timeline is enabled it's
+also reachable, behind its password, on your webhook's hostname. To keep it off there in IIS, add
+this rule above the existing one in `iis-web.config`:
+
+```xml
+<rule name="No timeline here" stopProcessing="true">
+  <match url="^timeline(/.*)?$" />
+  <action type="CustomResponse" statusCode="404" statusReason="Not Found" statusDescription="Not Found" />
+</rule>
+```
