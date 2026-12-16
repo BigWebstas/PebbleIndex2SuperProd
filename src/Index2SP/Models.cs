@@ -90,6 +90,10 @@ public sealed class SpEnvelope
     }
 }
 
+/// <param name="State">"ok", "down" or "unknown" (not checked yet).</param>
+/// <param name="Message">What the last check said: the error when down.</param>
+public sealed record ServiceHealth(string Name, string State, string? Message = null, DateTimeOffset? CheckedAt = null);
+
 /// <summary>An id/title pair from GET /projects or GET /tags.</summary>
 public sealed record SpNamedItem(string Id, string Title);
 

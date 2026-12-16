@@ -311,9 +311,12 @@ public sealed class TrayController : IDisposable
         };
     }
 
-    /// <summary>Last known health of every enabled service, one per line — the reply to a spoken
-    /// "status" webhook. Uses the cached results of the background checks, so it answers instantly.</summary>
-    private string BuildStatusReport()
+    /// <summary>What each service's last check said and when. Read by the listener's threads.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Message, DateTimeOffset At)> _lastChecks = new();
+
+    /// <summary>Last known health of every enabled service. Uses the cached results of the
+    /// background checks, so it answers instantly.</summary>
+    private IReadOnlyList<ServiceHealth> BuildHealth()
     {
         var services = new (string Name, bool Enabled, SpHealth Health)[]
         {
@@ -328,13 +331,15 @@ public sealed class TrayController : IDisposable
             ("Telegram", _config.Telegram.Enabled, _telegramHealth),
             ("Whisper", _config.WhisperAsr.Enabled, _whisperAsrHealth),
         };
-        return string.Join("\n", services.Where(s => s.Enabled).Select(s => $"{s.Name}: " + s.Health switch
-        {
-            SpHealth.Ok => "OK",
-            SpHealth.Unreachable => "Unreachable",
-            _ => "Not checked yet",
-        }));
+        return services.Where(s => s.Enabled).Select(s =>
+            s.Health != SpHealth.Unknown && _lastChecks.TryGetValue(s.Name, out var check)
+                ? new ServiceHealth(s.Name, s.Health == SpHealth.Ok ? "ok" : "down", check.Message, check.At)
+                : new ServiceHealth(s.Name, "unknown")).ToList();
     }
+
+    /// <summary>One line per service — the reply to a spoken "status" webhook.</summary>
+    private string BuildStatusReport() => string.Join("\n", BuildHealth().Select(s =>
+        $"{s.Name}: {s.State switch { "ok" => "OK", "down" => "Unreachable", _ => "Not checked yet" }}"));
 
     private static string FeatureTitle(string name, bool enabled) =>
         enabled ? $"🟢 {name}" : $"⚪ {name} (disabled)";
@@ -1423,6 +1428,7 @@ public sealed class TrayController : IDisposable
             _server.TaskQueued += OnTaskQueued;
             _server.TestEventReceived += OnTestEventReceived;
             _server.StatusReport = BuildStatusReport;
+            _server.Health = BuildHealth;
             _server.Timers = _timers;
             _server.Timeline = _timeline;
             await _server.StartAsync();
@@ -1559,6 +1565,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _spHealth;
             _spHealth = state;
+            _lastChecks["Super Productivity"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _spFailureStreak);
 
             if (state != prev)
@@ -1621,6 +1628,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _joplinHealth;
             _joplinHealth = state;
+            _lastChecks["Joplin"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _joplinFailureStreak);
 
             if (state != prev)
@@ -1679,6 +1687,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _googleHealth;
             _googleHealth = state;
+            _lastChecks["Google Calendar"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _googleFailureStreak);
 
             if (state != prev)
@@ -1737,6 +1746,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _beeperHealth;
             _beeperHealth = state;
+            _lastChecks["Beeper"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _beeperFailureStreak);
 
             if (state != prev)
@@ -1820,6 +1830,7 @@ public sealed class TrayController : IDisposable
 
             var prev = probe.Health;
             probe.Health = state;
+            _lastChecks[name] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref probe.FailureStreak);
 
             if (state != prev)
@@ -1878,6 +1889,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _telegramHealth;
             _telegramHealth = state;
+            _lastChecks["Telegram"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _telegramFailureStreak);
 
             if (state != prev)
@@ -1936,6 +1948,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _whisperAsrHealth;
             _whisperAsrHealth = state;
+            _lastChecks["Whisper"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _whisperAsrFailureStreak);
 
             if (state != prev)
@@ -2157,6 +2170,7 @@ public sealed class TrayController : IDisposable
 
             var prev = _aiHealth;
             _aiHealth = state;
+            _lastChecks["AI classifier"] = (message, DateTimeOffset.UtcNow);
             var outage = CrossedOutageThreshold(state, ref _aiFailureStreak);
 
             if (state != prev)

@@ -4,7 +4,7 @@ namespace Index2SP;
 
 /// <summary>A timer as shown on the timeline page.</summary>
 /// <param name="LeftMs">Time left rather than an end time, so a viewer's clock doesn't have to match.</param>
-public sealed record TimerStatus(string Title, long DurationMs, long LeftMs, bool Paused);
+public sealed record TimerStatus(string Id, string Title, long DurationMs, long LeftMs, bool Paused);
 
 /// <summary>
 /// Spoken countdown timers. Each one announces the time left when half and a quarter of it remain,
@@ -63,8 +63,34 @@ public sealed class TimerManager : IDisposable
         lock (_gate)
         {
             var now = _now();
-            return _timers.OrderBy(t => t.Left(now)).Select(t => new TimerStatus(Capitalize(t.Title),
+            return _timers.OrderBy(t => t.Left(now)).Select(t => new TimerStatus(t.Key, Capitalize(t.Title),
                 (long)t.Duration.TotalMilliseconds, (long)t.Left(now).TotalMilliseconds, t.PausedWith is not null)).ToList();
+        }
+    }
+
+    /// <summary>Starts a timer from the timeline page. Like <see cref="Control(string, TimerAction)"/> this is
+    /// only logged, not announced: whoever pressed the button can see it worked.</summary>
+    public bool Create(string? name, TimeSpan duration)
+    {
+        if (duration < TimeSpan.FromSeconds(1) || duration > MaxDuration) return false;
+        lock (_gate)
+        {
+            _log.Info($"Timer: {Set(new TimerCommand(TimerAction.Set, TimerCommand.CleanName(name), duration), _now())} (from the timeline page)");
+            Save();
+        }
+        return true;
+    }
+
+    /// <summary>Stops, pauses or resumes exactly the timer with this <see cref="TimerStatus.Id"/>;
+    /// false if it's gone.</summary>
+    public bool Control(string? id, TimerAction action)
+    {
+        lock (_gate)
+        {
+            if (_timers.FirstOrDefault(t => t.Key == id) is not { } timer) return false;
+            _log.Info($"Timer: {Control(timer, action, _now())} (from the timeline page)");
+            Save();
+            return true;
         }
     }
 

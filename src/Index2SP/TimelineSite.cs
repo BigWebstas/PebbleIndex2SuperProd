@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
 namespace Index2SP;
 
 /// <summary>
-/// The password-protected, read-only timeline page at /timeline. Voice notes are private and a
+/// The password-protected timeline page at /timeline: history, service health and timer controls. Voice notes are private and a
 /// reverse proxy makes every visitor look local, so nothing is served until a password is set.
 /// </summary>
 internal static class TimelineSite
@@ -22,7 +23,7 @@ internal static class TimelineSite
     });
 
     /// <summary>Settings are read per request, so tray changes apply without restarting the listener.</summary>
-    public static void Map(WebApplication app, AppConfig config, Logger log, Func<TimelineStore?> store, Func<TimerManager?> timers)
+    public static void Map(WebApplication app, AppConfig config, Logger log, WebhookServer server)
     {
         app.MapGet(Path, (Delegate)(async (HttpContext ctx) =>
         {
@@ -37,12 +38,58 @@ internal static class TimelineSite
         app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit) =>
         {
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
-            var (entries, more) = store() is { } s
+            var (entries, more) = server.Timeline is { } s
                 ? s.Query(q, kind, before, after, Math.Clamp(limit ?? 50, 1, MaxPageSize))
                 : (new List<TimelineEntry>(), false);
-            return Results.Json(new { entries, more, revision = store()?.Revision ?? 0, timers = timers()?.Snapshot() ?? new() });
+            return Results.Json(new
+            {
+                entries, more, revision = server.Timeline?.Revision ?? 0,
+                timers = server.Timers?.Snapshot() ?? new(), timersEnabled = TimersOn(config, server),
+                health = server.Health?.Invoke() ?? Array.Empty<ServiceHealth>(),
+                queued = server.QueuedTasks, version = AppInfo.Version,
+            });
+        }));
+
+        // Shares /data's address so existing reverse-proxy rules already let it through.
+        app.MapPost(Path + "/data", (Delegate)(async (HttpContext ctx) =>
+        {
+            if (await DenyAsync(ctx, config, log) is { } denied) return denied;
+            // The browser attaches the password to requests other sites make too, but those can't
+            // add a custom header without a CORS preflight, which is never granted here.
+            if (ctx.Request.Headers[ActionHeader].Count == 0) return Fail(StatusCodes.Status403Forbidden, "not from the timeline page");
+            if (!TimersOn(config, server)) return Fail(StatusCodes.Status409Conflict, "Timers are turned off in the tray.");
+
+            TimerRequest? request;
+            try { request = await ctx.Request.ReadFromJsonAsync<TimerRequest>(ctx.RequestAborted); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException) { request = null; }
+
+            var timers = server.Timers!;
+            switch (request?.Action)
+            {
+                case "set":
+                    if (request.Seconds < 1 || request.Seconds > TimerManager.MaxDuration.TotalSeconds ||
+                        !timers.Create(request.Name, TimeSpan.FromSeconds(request.Seconds)))
+                        return Fail(StatusCodes.Status400BadRequest, "A timer has to be between 1 second and 7 days.");
+                    break;
+                case "pause" or "resume" or "cancel":
+                    var action = request.Action switch { "pause" => TimerAction.Pause, "resume" => TimerAction.Resume, _ => TimerAction.Stop };
+                    if (!timers.Control(request.Id, action)) return Fail(StatusCodes.Status404NotFound, "That timer has already ended.");
+                    break;
+                default:
+                    return Fail(StatusCodes.Status400BadRequest, "unknown action");
+            }
+            return Results.Json(new { timers = timers.Snapshot() });
         }));
     }
+
+    private const string ActionHeader = "X-Index2SP-Action";
+
+    private sealed record TimerRequest(string? Action, string? Id = null, string? Name = null, long Seconds = 0);
+
+    private static bool TimersOn(AppConfig config, WebhookServer server) => config.Timers.Enabled && server.Timers is not null;
+
+    private static IResult Fail(int status, string message) =>
+        Results.Json(new { ok = false, error = new { message } }, statusCode: status);
 
     private static async Task<IResult?> DenyAsync(HttpContext ctx, AppConfig config, Logger log)
     {

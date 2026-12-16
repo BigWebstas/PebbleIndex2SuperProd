@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
 <title>Index timeline</title>
-<link rel="icon" href="data:,">
+<link id="icon" rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%232ea043' stroke-width='4'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%231f6feb'/%3E%3C/svg%3E">
 <style nonce="{{nonce}}">
 /* Material 3 baseline roles: tonal-spot scheme generated from #4fb3e8, plus a harmonized amber for "queued". */
 :root{color-scheme:light dark;
@@ -13,16 +13,17 @@
   --tertiary-container:light-dark(#e7deff,#4a4263);--on-tertiary-container:light-dark(#4a4263,#e7deff);
   --error-container:light-dark(#ffdad6,#93000a);--on-error-container:light-dark(#93000a,#ffdad6);
   --wait-container:light-dark(#ffdea4,#5d4200);--on-wait-container:light-dark(#261900,#ffdea4);
+  --good:light-dark(#006c46,#5fdda0);--error:light-dark(#ba1a1a,#ffb4ab);--on-primary:light-dark(#ffffff,#00344b);--scrim:rgb(0 0 0/.32);
   --surface:light-dark(#f6fafe,#0f1417);--on-surface:light-dark(#181c1f,#dfe3e7);--on-surface-variant:light-dark(#41484d,#c1c7ce);
   --outline:light-dark(#71787e,#8b9297);--outline-variant:light-dark(#c1c7ce,#41484d);
   --surface-container:light-dark(#ebeef3,#1c2024);--surface-container-high:light-dark(#e5e8ed,#262b2e);
   --surface-container-highest:light-dark(#dfe3e7,#313539);
   --standard:cubic-bezier(.2,0,0,1)}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--surface);color:var(--on-surface);font:400 16px/24px Roboto,"Google Sans Text","Segoe UI",system-ui,sans-serif;overflow-x:clip}
-header,main{max-width:912px;margin-inline:auto;padding-inline:24px}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--surface);color:var(--on-surface);font:400 16px/24px Roboto,"Google Sans Text","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+header,main{width:100%;max-width:912px;margin-inline:auto;padding-inline:24px}
 header{padding-block:24px 0}
-main{padding-bottom:64px}
+main{flex:1;padding-bottom:48px}
 h1{font-size:28px;line-height:36px;font-weight:400;margin:0 0 20px}
 h2{font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;color:var(--primary);margin:28px 0 8px;padding-inline:16px}
 h2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px}
@@ -60,8 +61,53 @@ ol,ul{list-style:none;padding:0;margin:0}
 .left i:first-child{background:var(--primary);flex:none;transition:width .5s linear}
 .paused .left i:first-child{background:var(--outline)}
 
+.controls{display:flex;gap:8px;margin-top:20px}
+.done .controls{display:none}
+
+/* Buttons and the new-timer dialog */
+.button{height:40px;padding-inline:24px;border:0;border-radius:20px;cursor:pointer;font:inherit;font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;
+  --bg:transparent;--fg:var(--primary);background:var(--bg);color:var(--fg);position:relative}
+.button::after{content:"";position:absolute;inset:-4px 0}
+.button:hover{background:color-mix(in srgb,var(--fg) 8%,var(--bg))}
+.button:disabled{opacity:.38;cursor:default}
+.tonal{--bg:var(--secondary-container);--fg:var(--on-secondary-container)}
+.filled{--bg:var(--primary);--fg:var(--on-primary)}
+.danger{--bg:var(--error-container);--fg:var(--on-error-container)}
+.bar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
+.bar h1{margin:0}
+dialog{width:min(400px,calc(100vw - 32px));padding:24px;border:0;border-radius:28px;background:var(--surface-container-high);color:var(--on-surface)}
+dialog::backdrop{background:var(--scrim)}
+dialog h2{display:block;font-size:24px;line-height:32px;font-weight:400;letter-spacing:0;color:var(--on-surface);margin:0 0 16px;padding:0}
+.field{display:block;font-size:12px;line-height:16px;letter-spacing:.4px;color:var(--on-surface-variant)}
+.field input{display:block;width:100%;height:56px;margin-top:4px;padding-inline:16px;border:1px solid var(--outline);border-radius:4px;background:none;color:var(--on-surface);font:inherit;font-size:16px}
+.field input:focus{outline:2px solid var(--primary);outline-offset:-1px}
+.lengths{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-block:16px}
+.presets{display:flex;flex-wrap:wrap;gap:8px}
+.presets button{background:none;font-family:inherit}
+#timer-error,#action-error{margin:16px 0 0;font-size:14px;line-height:20px;color:var(--error)}
+#action-error{margin:0 0 16px}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}
+
+/* Service health, pinned to the bottom */
+footer{position:sticky;bottom:0;background:var(--surface-container);font-size:14px;line-height:20px;letter-spacing:.25px}
+footer details{max-width:912px;margin-inline:auto;padding-inline:24px}
+summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:center;align-items:center;gap:4px 16px;min-height:56px;padding-block:10px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary strong{font-weight:500}
+summary::after{content:"";width:7px;height:7px;margin:4px 4px 0;grid-area:1/2/span 2;border:solid var(--on-surface-variant);border-width:2px 0 0 2px;transform:rotate(45deg)}
+details[open] summary::after{transform:rotate(225deg);margin-top:-4px}
+.dots{grid-area:2/1;display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--on-surface-variant)}
+details[open] .dots{display:none}
+.service::before{content:"";display:inline-block;width:8px;height:8px;margin-inline-end:6px;border-radius:50%;background:var(--outline)}
+.service.ok::before{background:var(--good)}
+.service.down::before{background:var(--error);border-radius:1px;transform:rotate(45deg)}
+#services{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:12px 24px;max-height:50vh;overflow-y:auto;padding-bottom:16px}
+#services p{margin:0;padding-inline-start:14px;font-size:12px;line-height:16px;color:var(--on-surface-variant);overflow-wrap:anywhere}
+#services .down+p{color:var(--error)}
+#about{margin:0;padding-block:12px 16px;border-top:1px solid var(--outline-variant);font-size:12px;line-height:16px;color:var(--on-surface-variant)}
+
 /* Search bar and filter chips */
-form{display:grid;gap:16px}
+#filters{display:grid;gap:16px}
 .search{display:flex;align-items:center;gap:16px;height:56px;padding-inline:16px;border-radius:28px;background:var(--surface-container-high);color:var(--on-surface-variant)}
 .search:focus-within{outline:3px solid var(--secondary);outline-offset:2px}
 .search svg{flex:none;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2}
@@ -97,12 +143,13 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 .queued .badge{background:var(--wait-container);color:var(--on-wait-container)}
 .meta{margin:8px 0 0;font-size:12px;line-height:16px;letter-spacing:.4px}
 #note{padding:40px 16px;margin:0;color:var(--on-surface-variant)}
-#more{display:block;margin:24px auto 0;height:40px;padding-inline:24px;border:0;border-radius:20px;cursor:pointer;
-  background:var(--secondary-container);color:var(--on-secondary-container);font:inherit;font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px}
-#more:hover{background:color-mix(in srgb,currentColor 8%,var(--secondary-container))}
+#more{display:block;margin:24px auto 0}
 @media(max-width:600px){
   header,main{padding-inline:16px}
   .timer{padding:20px}
+  .dots .name-text{display:none}
+  .dots{gap:4px 2px}
+  footer details{padding-inline:16px}
   fieldset{flex-wrap:nowrap;overflow-x:auto;margin-inline:-16px;padding:6px 16px;margin-block:-6px;scrollbar-width:none}
   .chip{flex:none}
   .entry{grid-template-columns:minmax(0,1fr);gap:4px}
@@ -114,7 +161,11 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 </head>
 <body>
 <header>
-  <h1>Index timeline</h1>
+  <div class="bar">
+    <h1>Index timeline</h1>
+    <button id="new-timer" class="button tonal" type="button" hidden>Set timer</button>
+  </div>
+  <p id="action-error" role="alert" hidden></p>
   <section id="timers" aria-label="Timers" hidden></section>
   <form id="filters" role="search">
     <label class="search">
@@ -127,8 +178,32 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 <main>
   <div id="list"></div>
   <p id="note" role="status">Loading…</p>
-  <button id="more" type="button" hidden>Show older</button>
+  <button id="more" class="button tonal" type="button" hidden>Show older</button>
 </main>
+<footer>
+  <details>
+    <summary><strong id="health">Checking services…</strong><span id="dots" class="dots"></span></summary>
+    <div id="services"></div>
+    <p id="about"></p>
+  </details>
+</footer>
+<dialog id="timer-dialog" aria-labelledby="timer-heading">
+  <form id="timer-form" novalidate>
+    <h2 id="timer-heading">Set a timer</h2>
+    <label class="field">Name (optional)<input id="timer-name" maxlength="60" autocomplete="off" placeholder="Pasta"></label>
+    <div class="lengths">
+      <label class="field">Hours<input id="timer-h" type="number" inputmode="numeric" min="0" max="168" placeholder="0"></label>
+      <label class="field">Minutes<input id="timer-m" type="number" inputmode="numeric" min="0" placeholder="0"></label>
+      <label class="field">Seconds<input id="timer-s" type="number" inputmode="numeric" min="0" placeholder="0"></label>
+    </div>
+    <div id="presets" class="presets"></div>
+    <p id="timer-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button id="timer-close" class="button" type="button">Close</button>
+      <button id="timer-start" class="button filled" type="submit">Start</button>
+    </div>
+  </form>
+</dialog>
 <script nonce="{{nonce}}">
 {
 const KINDS = {task:'Task', note:'Joplin note', event:'Calendar', message:'Message', search:'Web search', question:'Question',
@@ -210,9 +285,31 @@ function timerView(t) {
   clockEl.setAttribute('role', 'timer');
   name.append(make('h3', '', t.title), status);
   face.append(name, clockEl);
+  const controls = make('div', 'controls');
+  const pause = make('button', 'button tonal', 'Pause'), cancel = make('button', 'button', 'Cancel');
+  pause.type = cancel.type = 'button';
+  pause.setAttribute('aria-label', `Pause ${t.title}`);
+  cancel.setAttribute('aria-label', `Cancel ${t.title}`);
+  pause.addEventListener('click', () => act(v.paused === null ? 'pause' : 'resume', v, pause));
+  // A cancelled timer can't be brought back, so it takes a second press.
+  let disarm;
+  const arm = on => {
+    clearTimeout(disarm);
+    cancel.className = on ? 'button danger' : 'button';
+    cancel.textContent = on ? 'Press again to cancel' : 'Cancel';
+    cancel.setAttribute('aria-label', on ? `Press again to cancel ${t.title}` : `Cancel ${t.title}`);
+    if (on) disarm = setTimeout(arm, 4000, false);
+  };
+  cancel.addEventListener('click', () => {
+    if (!cancel.classList.contains('danger')) return arm(true);
+    arm(false);
+    act('cancel', v, cancel);
+  });
+  controls.append(pause, cancel);
   left.append(bar, make('i'));
-  el.append(face, left);
-  return {el, status, clock: clockEl, bar, units, duration: t.durationMs, end: 0, paused: null, doneAt: 0};
+  el.append(face, left, controls);
+  const v = {el, id: t.id, title: t.title, pause, status, clock: clockEl, bar, units, duration: t.durationMs, end: 0, paused: null, doneAt: 0};
+  return v;
 }
 
 const timeLeft = v => v.paused ?? Math.max(0, v.end - Date.now());
@@ -234,6 +331,8 @@ function tick() {
     if (v.status.textContent !== status) v.status.textContent = status;
     v.clock.setAttribute('aria-label', v.units.map(u => `${Math.floor(shown / u.size) % u.wrap} ${u.label}`).join(' ') + ' left');
     v.el.className = 'timer' + (v.doneAt ? ' done' : v.paused !== null ? ' paused' : '');
+    const verb = v.paused === null ? 'Pause' : 'Resume';
+    if (v.pause.textContent !== verb) { v.pause.textContent = verb; v.pause.setAttribute('aria-label', `${verb} ${v.title}`); }
     v.bar.style.width = `${Math.min(100, left / v.duration * 100)}%`;
   }
   $('timers').hidden = !timers.size;
@@ -263,6 +362,89 @@ function syncTimers(list) {
   tick();
 }
 setInterval(tick, 200);
+
+let timerChanges = 0;   // a poll that started before a button press would briefly undo it on screen
+async function send(body) {
+  timerChanges++;
+  const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Index2SP-Action': '1'}, body: JSON.stringify(body)})
+    .catch(() => { throw new Error('Can’t reach Index2SP right now.'); });
+  const reply = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(reply.error?.message || `That didn’t work (HTTP ${res.status}).`);
+  timerChanges++;
+  syncTimers(reply.timers);
+}
+const say = (id, text) => { $(id).textContent = text; $(id).hidden = !text; };
+async function act(action, view, button) {
+  button.disabled = true;
+  say('action-error', '');
+  try { await send({action, id: view.id}); }
+  catch (e) { say('action-error', e.message); }
+  button.disabled = false;
+}
+
+const FIELDS = [['timer-h', 3600], ['timer-m', 60], ['timer-s', 1]];
+for (const minutes of [1, 5, 10, 15, 30, 60]) {
+  const preset = make('button', 'chip', minutes === 60 ? '1 hour' : `${minutes} min`);
+  preset.type = 'button';
+  preset.addEventListener('click', () => {
+    $('timer-h').value = minutes === 60 ? 1 : '';
+    $('timer-m').value = minutes === 60 ? '' : minutes;
+    $('timer-s').value = '';
+    say('timer-error', '');
+  });
+  $('presets').append(preset);
+}
+$('new-timer').addEventListener('click', () => {
+  $('timer-form').reset();
+  say('timer-error', '');
+  $('timer-dialog').showModal();
+});
+$('timer-close').addEventListener('click', () => $('timer-dialog').close());
+$('timer-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const seconds = FIELDS.reduce((sum, [id, size]) => sum + Math.max(0, Math.floor(Number($(id).value) || 0)) * size, 0);
+  if (!seconds) return say('timer-error', 'Enter how long the timer should run.');
+  $('timer-start').disabled = true;
+  try {
+    await send({action: 'set', name: $('timer-name').value, seconds});
+    $('timer-dialog').close();
+  } catch (e) { say('timer-error', e.message); }
+  $('timer-start').disabled = false;
+});
+
+// ---- Health footer ----
+
+const STATES = {ok: 'Working', down: 'Unreachable', unknown: 'Not checked yet'};
+let healthShown;
+function showHealth(page) {   // null when Index2SP itself can't be reached
+  const services = page ? [{name: 'Webhook listener', state: 'ok'}, ...page.health]
+    : [{name: 'Webhook listener', state: 'down', message: 'This page can’t reach Index2SP. Retrying.'}];
+  const shown = JSON.stringify([services, page?.queued]);
+  if (shown === healthShown) return;
+  healthShown = shown;
+  const down = services.filter(s => s.state === 'down').map(s => s.name), waiting = services.filter(s => s.state === 'unknown').length;
+  $('health').textContent = !page ? 'Can’t reach Index2SP'
+    : down.length > 2 ? `${down.length} services unreachable`
+    : down.length ? `${down.join(' and ')} unreachable`
+    : waiting ? `${services.length - waiting} of ${services.length} services checked` : 'All services working';
+  $('dots').replaceChildren(...services.map(s => {
+    const dot = make('span', `service ${s.state}`);
+    dot.title = `${s.name}: ${STATES[s.state]}`;
+    dot.append(make('span', 'name-text', s.name));
+    return dot;
+  }));
+  $('services').replaceChildren(...services.map(s => {
+    const item = make('div');
+    item.append(make('div', `service ${s.state}`, `${s.name}: ${STATES[s.state].toLowerCase()}`));
+    if (s.message) item.append(make('p', '', s.message));
+    if (s.checkedAt) item.append(make('p', '', `Checked ${clock(new Date(s.checkedAt))}`));
+    return item;
+  }));
+  if (page) $('about').textContent = `Index2SP ${page.version}` + (page.queued ? `, ${count(page.queued, 'task')} waiting to be retried` : '');
+  // Same picture as the tray icon: a ring for the listener, a dot for the services.
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='12' fill='none' stroke='${page ? '#2ea043' : '#8a8a8a'}' stroke-width='4'/><circle cx='16' cy='16' r='5' fill='${!page ? '#5a5a5a' : down.length ? '#e36a17' : '#1f6feb'}'/></svg>`;
+  $('icon').href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
 
 // ---- Timeline ----
 
@@ -338,11 +520,13 @@ async function fetchPage(extra) {
 }
 async function load(mode) {
   const mine = mode === 'new' ? request : ++request;
-  const newest = entries[0]?.id, oldest = entries.at(-1)?.id;
+  const changes = timerChanges, newest = entries[0]?.id, oldest = entries.at(-1)?.id;
   try {
     const page = await fetchPage(mode === 'older' ? {before: oldest} : mode === 'new' && newest ? {after: newest, limit: 200}
       : mode === 'reload' ? {limit: Math.min(200, Math.max(50, entries.length))} : {});
-    syncTimers(page.timers);
+    if (changes === timerChanges) syncTimers(page.timers);
+    $('new-timer').hidden = !page.timersEnabled;
+    showHealth(page);
     if (mine !== request) return;   // the filters changed while this was loading
     // A queued task was delivered since: fetch what's on screen again.
     if (mode === 'new' && revision !== undefined && revision !== page.revision) { revision = page.revision; return load('reload'); }
@@ -355,6 +539,7 @@ async function load(mode) {
     else { entries = page.entries; more = page.more; }
     draw();
   } catch {
+    showHealth(null);
     if (mine === request) note('Can’t reach Index2SP right now. Retrying shortly.');
   }
 }

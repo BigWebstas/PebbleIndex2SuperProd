@@ -142,6 +142,37 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Timers_are_controlled_only_by_the_signed_in_page()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        await using var site = await Site.StartAsync(_dir, true, Password, timers, c => c.Timers.Enabled = true);
+        const string set = """{"action":"set","name":"Pasta","seconds":600}""";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.ActAsync(set, password: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await site.ActAsync(set, fromPage: false)).StatusCode);
+        Assert.Empty(timers.Snapshot());
+
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync(set)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync("""{"action":"pause","id":"pasta"}""")).StatusCode);
+        Assert.True(Assert.Single(timers.Snapshot()).Paused);
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync("""{"action":"resume","id":"pasta"}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync("""{"action":"cancel","id":"pasta"}""")).StatusCode);
+        Assert.Empty(timers.Snapshot());
+        Assert.Equal(HttpStatusCode.NotFound, (await site.ActAsync("""{"action":"cancel","id":"pasta"}""")).StatusCode);
+
+        foreach (var bad in new[] { "{", "null", """{"action":"set","seconds":0}""", """{"action":"set","seconds":99999999999}""", """{"action":"explode"}""" })
+            Assert.Equal(HttpStatusCode.BadRequest, (await site.ActAsync(bad)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Timer_controls_are_refused_while_timers_are_off()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        await using var site = await Site.StartAsync(_dir, true, Password, timers);
+        Assert.Equal(HttpStatusCode.Conflict, (await site.ActAsync("""{"action":"set","seconds":60}""")).StatusCode);
+    }
+
+    [Fact]
     public async Task Nothing_is_recorded_while_disabled()
     {
         await using var site = await Site.StartAsync(_dir, false, Password);
@@ -168,6 +199,15 @@ public class TimelineTests : IDisposable
             };
             await server.StartAsync();
             return new Site(server, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") });
+        }
+
+        public Task<HttpResponseMessage> ActAsync(string json, string? password = Password, bool fromPage = true)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "/timeline/data") { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+            if (password is not null)
+                request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("me:" + password)));
+            if (fromPage) request.Headers.Add("X-Index2SP-Action", "1");
+            return http.SendAsync(request);
         }
 
         public TimelineStore Store => server.Timeline!;

@@ -89,9 +89,26 @@ public class TimerTests : IDisposable
         Advance(timers, 60);
         Assert.Equal(new[]
         {
-            new TimerStatus("Pasta timer", 1_200_000, 1_200_000, true),
-            new TimerStatus("Roast timer", 7_200_000, 7_140_000, false),
+            new TimerStatus("pasta", "Pasta timer", 1_200_000, 1_200_000, true),
+            new TimerStatus("roast", "Roast timer", 7_200_000, 7_140_000, false),
         }, timers.Snapshot());
+    }
+
+    [Fact]
+    public void Page_controls_touch_only_the_exact_timer_and_say_nothing()
+    {
+        using var timers = Create();
+        Assert.True(timers.Create(" Pasta Sauce timer! ", TimeSpan.FromMinutes(20)));
+        Assert.True(timers.Create("", TimeSpan.FromMinutes(10)));
+        Assert.False(timers.Create("long", TimeSpan.FromDays(8)));
+        Assert.Equal(new[] { "10 minute", "pasta sauce" }, timers.Snapshot().Select(t => t.Id));
+
+        Assert.False(timers.Control("pasta", TimerAction.Stop));   // spoken, this would match "pasta sauce"
+        Assert.True(timers.Control("pasta sauce", TimerAction.Pause));
+        Assert.True(timers.Snapshot()[1].Paused);
+        Assert.True(timers.Control("pasta sauce", TimerAction.Stop));
+        Assert.Equal("10 minute", Assert.Single(timers.Snapshot()).Id);
+        Assert.False(_said.TryTake(out _, 200));
     }
 
     [Fact]

@@ -175,7 +175,7 @@ public sealed class AppConfig
     public TimelineConfig Timeline { get; set; } = new();
 
     /// <summary>
-    /// Optional: keep a history of every webhook and what it led to, shown on a read-only page at
+    /// Optional: keep a history of every webhook and what it led to, shown on a page at
     /// /timeline on the webhook listener. Nothing is recorded while disabled, and the page isn't
     /// served until a password is set.
     /// </summary>

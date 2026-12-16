@@ -119,6 +119,10 @@ public sealed record TimerCommand(TimerAction Action, string Name = "", TimeSpan
         return string.Join(' ', name);
     }
 
+    /// <summary>A typed timer name in the form spoken ones have, so it can be referred to by voice.</summary>
+    internal static string CleanName(string? typed) =>
+        string.Join(' ', NameFrom(Tokenize(typed)).Split(' ').Take(MaxNameWords));
+
     private static int WordCount(string s) => s.Length == 0 ? 0 : s.Split(' ').Length;
 
     private static List<string> Tokenize(string? text) =>

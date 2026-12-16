@@ -64,6 +64,11 @@ public sealed class WebhookServer : IAsyncDisposable
     /// which owns the health checks). Null disables status requests.</summary>
     public Func<string>? StatusReport { get; set; }
 
+    /// <summary>Last known health of every enabled service, for the timeline page (set by the tray).</summary>
+    public Func<IReadOnlyList<ServiceHealth>>? Health { get; set; }
+
+    internal int QueuedTasks => _outbox.PendingCount;
+
     /// <summary>Spoken timers (owned by the tray, so they outlive a listener restart). Null disables them.</summary>
     public TimerManager? Timers { get; set; }
 
@@ -183,7 +188,7 @@ public sealed class WebhookServer : IAsyncDisposable
         app.MapPost(_webhookPath, (Delegate)HandleWebhookAsync);
 
         if (!string.Equals(_webhookPath, TimelineSite.Path, StringComparison.OrdinalIgnoreCase))
-            TimelineSite.Map(app, _config, _log, () => Timeline, () => Timers);
+            TimelineSite.Map(app, _config, _log, this);
 
         // Any other path -> 404 with a hint (helps while wiring up the tunnel).
         app.MapFallback(() => Results.Json(
