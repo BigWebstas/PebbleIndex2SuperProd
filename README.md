@@ -124,7 +124,8 @@ Two setups need an extra step first:
   Timers survive an app restart. No task is created, and the AI classifier isn't needed.
 - **Timeline page** — enable **Timeline page** in the tray and set a password (12+ characters).
   Every webhook from then on is kept for `retentionDays` (90) with its transcription and each
-  action it led to (project, tags, due date, which AI sorted it), including failures, and shown at
+  action it led to (project, tags, due date, which AI sorted it), including failures
+  and rejected webhooks (with the reason, never the token), and shown at
   `http://127.0.0.1:8787/timeline`: searchable and filterable, with a flip clock at the
   top for each timer, buttons to set, pause and cancel timers (when **Timers** is on), and the
   health of every enabled service in the footer. Sign in with any user name. To publish it with IIS, see

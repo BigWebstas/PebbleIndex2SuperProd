@@ -207,7 +207,7 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 <script nonce="{{nonce}}">
 {
 const KINDS = {task:'Task', note:'Joplin note', event:'Calendar', message:'Message', search:'Web search', question:'Question',
-  media:'Sonarr / Radarr', home:'Home Assistant', timer:'Timer', yell:'Yell', status:'Status', test:'Test event', error:'Not handled'};
+  media:'Sonarr / Radarr', home:'Home Assistant', timer:'Timer', yell:'Yell', status:'Status', test:'Test event', error:'Not handled', rejected:'Rejected'};
 const $ = id => document.getElementById(id);
 const url = location.pathname.replace(/\/+$/, '') + '/data';
 
@@ -456,12 +456,13 @@ function row(e) {
   time.append(make('span', '', clock(at)), make('span', '', shortDay(at)));
   time.dateTime = e.at;
   time.title = at.toLocaleString();
-  body.append(e.transcription ? make('p', 'said', e.transcription) : make('p', 'said none', e.hasAudio ? 'Audio without a transcription' : 'Nothing was said'));
+  body.append(e.rejected ? make('p', 'said', 'Webhook rejected' + (e.rejected > 1 ? ` ${e.rejected} times` : ''))
+    : e.transcription ? make('p', 'said', e.transcription) : make('p', 'said none', e.hasAudio ? 'Audio without a transcription' : 'Nothing was said'));
   const done = make('ul', 'done-list');
   for (const a of e.actions) {
     const item = make('li', a.state);
     const what = make('span', 'what'), badge = {failed: 'Failed', queued: 'Queued for retry'}[a.state];
-    if (badge) what.append(make('span', 'badge', badge));
+    if (badge && !e.rejected) what.append(make('span', 'badge', badge));
     what.append(a.text);
     if (a.details) {
       const details = make('div', 'details');
@@ -477,6 +478,11 @@ function row(e) {
   }
   if (!e.actions.length) done.append(make('li', 'none', e.failed ? 'Failed before anything was done' : 'No action taken'));
   body.append(done);
+  if (e.rejected) {
+    if (e.rejected > 1) body.append(make('p', 'meta', `Most recent: ${shortDay(new Date(e.lastAt))}, ${clock(new Date(e.lastAt))}`));
+    li.append(time, body);
+    return li;
+  }
   const meta = [`${e.client ? `From ${e.client}, handled` : 'Handled'} in ${(e.durationMs / 1000).toFixed(1)} s`];
   if (e.sortedBy) meta.push(`sorted by ${e.sortedBy}`);
   if (e.sortingFailed) meta.push('AI sorting failed (default settings used)');
@@ -498,11 +504,12 @@ function draw() {
       current = label;
       ol = make('ol');
       const sameDay = entries.filter(x => day(new Date(x.at)) === label);
-      const problems = sameDay.filter(x => x.failed || x.actions.some(a => a.state === 'failed')).length;
+      const notes = sameDay.filter(x => !x.rejected), rejected = sameDay.reduce((n, x) => n + (x.rejected || 0), 0);
+      const problems = notes.filter(x => x.failed || x.actions.some(a => a.state === 'failed')).length;
       const heading = make('h2', '', label);
       // The oldest day shown may only be partly loaded, so its total would be wrong.
       if (!more || sameDay.at(-1) !== entries.at(-1))
-        heading.append(make('span', 'total', count(sameDay.length, 'note') + (problems ? `, ${count(problems, 'problem')}` : '')));
+        heading.append(make('span', 'total', count(notes.length, 'note') + (problems ? `, ${count(problems, 'problem')}` : '') + (rejected ? `, ${rejected} rejected` : '')));
       out.append(heading, ol);
     }
     ol.append(row(e));

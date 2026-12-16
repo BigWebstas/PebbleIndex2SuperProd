@@ -247,8 +247,9 @@ public sealed class WebhookServer : IAsyncDisposable
             ctx.Request.Body.Position = 0;
         }
 
-        if (!IsAuthorized(ctx.Request, bodyBytes))
+        if (RejectionReason(ctx.Request, bodyBytes) is { } reason)
         {
+            NoteRejected(ctx, reason);
             _log.Warn($"Rejected webhook from {remote}: bad/missing Authorization or HMAC signature");
             return Results.Json(new { ok = false, error = new { message = "unauthorized" } },
                 statusCode: StatusCodes.Status401Unauthorized);
@@ -256,6 +257,7 @@ public sealed class WebhookServer : IAsyncDisposable
 
         if (!ctx.Request.HasFormContentType)
         {
+            NoteRejected(ctx, "Not sent as form data");
             _log.Warn($"Rejected webhook from {remote}: content-type is not multipart/form-data ({ctx.Request.ContentType})");
             return Results.Json(new { ok = false, error = new { message = "expected multipart/form-data" } },
                 statusCode: StatusCodes.Status415UnsupportedMediaType);
@@ -289,6 +291,7 @@ public sealed class WebhookServer : IAsyncDisposable
         catch (Exception ex)
         {
             _log.Error($"Failed to parse webhook body from {remote}", ex);
+            NoteRejected(ctx, "The contents couldn't be read");
             WebhookFailed?.Invoke("Could not parse the webhook body");
             return Results.Json(new { ok = false, error = new { message = "could not parse multipart body" } },
                 statusCode: StatusCodes.Status400BadRequest);
@@ -1146,14 +1149,37 @@ public sealed class WebhookServer : IAsyncDisposable
         }
     }
 
-    internal bool IsAuthorized(HttpRequest request, byte[]? bodyBytes)
+    private void NoteRejected(HttpContext ctx, string reason)
+    {
+        if (!_config.Timeline.Enabled) return;
+        var agent = ctx.Request.Headers.UserAgent.ToString();
+        Timeline?.AddRejected(reason, _config.Timeline.RetentionDays, DateTimeOffset.UtcNow,
+            ("From", SenderAddress(ctx)), ("App", agent.Length > 100 ? agent[..100] + "…" : agent));
+    }
+
+    /// <summary>The sender's address for display only: behind a local proxy or tunnel it comes from
+    /// a header, which a sender could fake.</summary>
+    internal static string? SenderAddress(HttpContext ctx)
+    {
+        var remote = ctx.Connection.RemoteIpAddress;
+        if (remote is not null && !System.Net.IPAddress.IsLoopback(remote)) return remote.ToString();
+        var forwarded = ctx.Request.Headers["CF-Connecting-IP"].ToString();
+        // Each proxy adds to the end, so the last one is what our own proxy saw. IIS includes the port.
+        if (forwarded.Length == 0) forwarded = ctx.Request.Headers["X-Forwarded-For"].ToString().Split(',')[^1];
+        return System.Net.IPEndPoint.TryParse(forwarded.Trim(), out var sender) ? sender.Address.ToString() : remote?.ToString();
+    }
+
+    internal bool IsAuthorized(HttpRequest request, byte[]? bodyBytes) => RejectionReason(request, bodyBytes) is null;
+
+    /// <summary>Why the webhook isn't allowed in, or null when it is.</summary>
+    private string? RejectionReason(HttpRequest request, byte[]? bodyBytes)
     {
         var expectedBearer = _config.InboundAuthToken?.Trim() ?? "";
         var expectedHmac = _config.HmacSecret?.Trim() ?? "";
 
         // If neither is configured, auth is disabled
         if (string.IsNullOrEmpty(expectedBearer) && string.IsNullOrEmpty(expectedHmac))
-            return true;
+            return null;
 
         var bodySpan = (ReadOnlySpan<byte>)(bodyBytes ?? Array.Empty<byte>());
 
@@ -1165,7 +1191,9 @@ public sealed class WebhookServer : IAsyncDisposable
             if (!VerifyHmacSignature(request.Headers, bodySpan, expectedHmac))
             {
                 _log.Warn("Inbound webhook HMAC-SHA256 signature verification failed");
-                return false;
+                return HasHmacSignatureHeader(request.Headers)
+                    ? "The signature doesn't match the HMAC secret, or the sender's clock is off by more than 5 minutes"
+                    : "No HMAC signature was sent";
             }
             signed = true;
         }
@@ -1191,18 +1219,18 @@ public sealed class WebhookServer : IAsyncDisposable
                     return AcceptDelivery(request.Headers);
                 }
                 _log.Warn("Inbound webhook Bearer token verification failed");
-                return false;
+                return header.Length == 0 ? "No token was sent" : "Wrong token";
             }
         }
 
-        return !signed || AcceptDelivery(request.Headers);
+        return signed ? AcceptDelivery(request.Headers) : null;
     }
 
-    private bool AcceptDelivery(IHeaderDictionary headers)
+    private string? AcceptDelivery(IHeaderDictionary headers)
     {
-        if (TryRegisterDelivery(headers)) return true;
+        if (TryRegisterDelivery(headers)) return null;
         _log.Warn("Inbound webhook rejected: delivery ID already seen (replay)");
-        return false;
+        return "This delivery was already received";
     }
 
     /// <summary>

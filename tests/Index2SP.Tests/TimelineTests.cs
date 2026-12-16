@@ -173,6 +173,44 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Rejected_webhooks_say_why_without_storing_the_token()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password, configure: c => c.InboundAuthToken = "right");
+        await site.PostAsync("secret note");
+        await site.PostAsync("secret note", token: "wrong-one");
+        await site.PostAsync("secret note", token: "wrong-one");
+        await site.PostAsync("status", token: "right");
+
+        var entries = await site.EntriesAsync();
+        Assert.Equal(3, entries.GetArrayLength());
+        Assert.Equal(0, entries[0].GetProperty("rejected").GetInt32());
+        Assert.Equal(2, entries[1].GetProperty("rejected").GetInt32());
+        Assert.Equal("Wrong token", entries[1].GetProperty("actions")[0].GetProperty("text").GetString());
+        Assert.Equal("No token was sent", entries[2].GetProperty("actions")[0].GetProperty("text").GetString());
+        Assert.Contains("203.0.113.9", entries[1].GetRawText());
+        var saved = File.ReadAllText(Path.Combine(_dir, "timeline.jsonl"));
+        Assert.DoesNotContain("wrong-one", saved);
+        Assert.DoesNotContain("secret note", saved);
+    }
+
+    [Fact]
+    public void A_flood_of_rejected_webhooks_stays_small_and_spares_real_history()
+    {
+        var store = new TimelineStore(_dir, new Logger());
+        var now = DateTimeOffset.UtcNow.AddDays(-60);
+        store.Add(Entry("buy milk", now), 90);
+        for (var i = 0; i < 1000; i++) store.AddRejected("Wrong token", 90, now);
+        Assert.Equal(1000, store.Query(null, "rejected", null, null, 9).Entries.Single().Rejected);
+        Assert.True(File.ReadAllLines(Path.Combine(_dir, "timeline.jsonl")).Length < 15);
+        Assert.Equal(512, new TimelineStore(_dir, new Logger()).Query(null, "rejected", null, null, 9).Entries.Single().Rejected);
+
+        for (var hour = 2; hour < 1000; hour++) store.AddRejected("Wrong token", 90, now.AddHours(hour));
+        var all = new TimelineStore(_dir, new Logger()).Query(null, null, null, null, 9999).Entries;
+        Assert.InRange(all.Count(e => e.Rejected > 0), 1, TimelineStore.MaxRejected + 50);
+        Assert.Equal("buy milk", all[^1].Transcription);
+    }
+
+    [Fact]
     public async Task Nothing_is_recorded_while_disabled()
     {
         await using var site = await Site.StartAsync(_dir, false, Password);
@@ -226,10 +264,19 @@ public class TimelineTests : IDisposable
             return http.SendAsync(request);
         }
 
-        public Task PostAsync(string transcription) => http.PostAsync("/pebble", new MultipartFormDataContent
+        public Task PostAsync(string transcription, string? token = null)
         {
-            { new StringContent(transcription), "transcription" }, { new StringContent("ring"), "client" },
-        });
+            var request = new HttpRequestMessage(HttpMethod.Post, "/pebble")
+            {
+                Content = new MultipartFormDataContent
+                {
+                    { new StringContent(transcription), "transcription" }, { new StringContent("ring"), "client" },
+                },
+            };
+            request.Headers.Add("X-Forwarded-For", "198.51.100.1, 203.0.113.9:4711");
+            if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return http.SendAsync(request);
+        }
 
         public async ValueTask DisposeAsync()
         {

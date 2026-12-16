@@ -33,6 +33,9 @@ public sealed class TimelineEntry
     /// <summary>AI sorting was on but didn't work, so the note was filed with the default settings.</summary>
     public bool SortingFailed { get; set; }
     public bool Failed { get; set; }
+    /// <summary>For a webhook that was turned away: how many times in the hour it covers. 0 for any other entry.</summary>
+    public int Rejected { get; set; }
+    public DateTimeOffset? LastAt { get; set; }
     public long DurationMs { get; set; }
     public List<TimelineAction> Actions { get; set; } = new();
 
@@ -65,6 +68,10 @@ public sealed class TimelineStore
 {
     public const int MaxEntries = 5000;
 
+    /// <summary>Rejected webhooks have their own limit, so junk from the internet can't push out real history.</summary>
+    internal const int MaxRejected = 500;
+    private static readonly TimeSpan RejectedWindow = TimeSpan.FromHours(1);
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly string _path;
@@ -95,6 +102,11 @@ public sealed class TimelineStore
                 // Trimmed in batches, so a full history isn't rewritten for every webhook.
                 var excess = _entries.Count > MaxEntries + 500 ? _entries.Count - MaxEntries : 0;
                 var removed = _entries.RemoveAll(e => e.At < cutoff);
+                if (entry.Rejected > 0 && _entries.Count(e => e.Rejected > 0) is var rejected && rejected > MaxRejected + 50)
+                {
+                    var surplus = _entries.Where(e => e.Rejected > 0).Take(rejected - MaxRejected).ToHashSet();
+                    removed += _entries.RemoveAll(surplus.Contains);
+                }
                 excess = Math.Min(Math.Max(0, excess - removed), _entries.Count);
                 _entries.RemoveRange(0, excess);
 
@@ -110,6 +122,36 @@ public sealed class TimelineStore
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _log.Warn($"Could not save timeline entry: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>Records a webhook that was turned away. Repeats with the same reason within an hour
+    /// share one entry, because anyone who finds the webhook address can send any number of them.</summary>
+    public void AddRejected(string reason, int retentionDays, DateTimeOffset now, params (string Label, string? Value)[] details)
+    {
+        var entry = new TimelineEntry { At = now, LastAt = now, Failed = true, Rejected = 1 };
+        entry.Add("rejected", reason, "failed", details);
+        lock (_gate)
+        {
+            var at = _entries.FindLastIndex(e => e.Rejected > 0 && e.At > now - RejectedWindow && e.Actions[0].Text == reason);
+            if (at < 0)
+            {
+                Add(entry, retentionDays);
+                return;
+            }
+
+            entry.Id = _entries[at].Id;
+            entry.At = _entries[at].At;
+            entry.Rejected = _entries[at].Rejected + 1;
+            _entries[at] = entry;
+            Revision++;
+            // Saved at 2, 4, 8… so a flood costs a handful of writes; loading keeps the last line per id.
+            if (!System.Numerics.BitOperations.IsPow2(entry.Rejected)) return;
+            try { File.AppendAllText(_path, JsonSerializer.Serialize(entry, Json) + "\n"); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _log.Warn($"Could not update the timeline: {ex.Message}");
             }
         }
     }
@@ -180,7 +222,10 @@ public sealed class TimelineStore
                 // A crash mid-write can leave a partial line; the rest of the history is still good.
                 try
                 {
-                    if (JsonSerializer.Deserialize<TimelineEntry>(line, Json) is { Actions: not null } entry) _entries.Add(entry);
+                    if (JsonSerializer.Deserialize<TimelineEntry>(line, Json) is not { Actions: not null } entry) continue;
+                    var earlier = entry.Rejected > 1 ? _entries.FindLastIndex(e => e.Id == entry.Id) : -1;
+                    if (earlier >= 0) _entries[earlier] = entry;
+                    else _entries.Add(entry);
                 }
                 catch (JsonException) { }
             }
