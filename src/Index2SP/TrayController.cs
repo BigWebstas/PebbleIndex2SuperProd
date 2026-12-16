@@ -2332,6 +2332,7 @@ public sealed class TrayController : IDisposable
 
     private void OnOutboxDelivered(string title, string? taskId) => Dispatcher.UIThread.Post(() =>
     {
+        _timeline.ResolveQueued(title);
         _created++;
         RebuildMenu();
         Notify("Queued task delivered", title, NotifyKind.Info);
@@ -2339,6 +2340,7 @@ public sealed class TrayController : IDisposable
 
     private void OnOutboxFailed(string title, string error) => Dispatcher.UIThread.Post(() =>
     {
+        _timeline.ResolveQueued(title, error);
         _failed++;
         RebuildMenu();
         Notify("Queued task gave up", $"{title}\n{error}", NotifyKind.Error, force: true);
@@ -2346,10 +2348,10 @@ public sealed class TrayController : IDisposable
 
     // ---- default project / tags -------------------------------------
 
-    private async Task RefreshListsAsync(bool notifyOnError)
-    {
     /// <summary>Reloads every pick list in the menu. Each source loads on its own, so one that is
     /// down, slow or misconfigured never keeps the others from updating.</summary>
+    private async Task RefreshListsAsync(bool notifyOnError)
+    {
         async Task LoadAsync(string what, bool configured, Func<Task> load)
         {
             if (!configured) return;

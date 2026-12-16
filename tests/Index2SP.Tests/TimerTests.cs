@@ -80,6 +80,21 @@ public class TimerTests : IDisposable
     }
 
     [Fact]
+    public void Snapshot_lists_the_soonest_first_and_freezes_paused_ones()
+    {
+        using var timers = Create();
+        timers.TryHandle("set a roast timer for 2 hours");
+        timers.TryHandle("set a pasta timer for 20 minutes");
+        timers.TryHandle("pause the pasta timer");
+        Advance(timers, 60);
+        Assert.Equal(new[]
+        {
+            new TimerStatus("Pasta timer", 1_200_000, 1_200_000, true),
+            new TimerStatus("Roast timer", 7_200_000, 7_140_000, false),
+        }, timers.Snapshot());
+    }
+
+    [Fact]
     public void Announces_half_quarter_and_done_once_each()
     {
         using var timers = Create();

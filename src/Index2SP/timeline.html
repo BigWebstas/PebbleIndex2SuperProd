@@ -6,48 +6,122 @@
 <title>Index timeline</title>
 <link rel="icon" href="data:,">
 <style nonce="{{nonce}}">
+/* Material 3 baseline roles: tonal-spot scheme generated from #4fb3e8, plus a harmonized amber for "queued". */
 :root{color-scheme:light dark;
-  --bg:light-dark(#fff,#0f1720);--ink:light-dark(#10223a,#e8eef5);--soft:light-dark(#55657a,#9dacbd);
-  --line:light-dark(#d5dde6,#2b3948);--head:light-dark(#4fb3e8,#123d5a);--headink:light-dark(#10223a,#e8f5fd);
-  --bad:light-dark(#b3261e,#ff9a8f);--wait:light-dark(#8a5200,#ffc46b)}
+  --primary:light-dark(#1f6587,#91cef5);--primary-container:light-dark(#c5e7ff,#004c6a);--on-primary-container:light-dark(#004c6a,#c5e7ff);
+  --secondary:light-dark(#4e616d,#b6c9d8);--secondary-container:light-dark(#d2e5f4,#374955);--on-secondary-container:light-dark(#374955,#d2e5f4);
+  --tertiary-container:light-dark(#e7deff,#4a4263);--on-tertiary-container:light-dark(#4a4263,#e7deff);
+  --error-container:light-dark(#ffdad6,#93000a);--on-error-container:light-dark(#93000a,#ffdad6);
+  --wait-container:light-dark(#ffdea4,#5d4200);--on-wait-container:light-dark(#261900,#ffdea4);
+  --surface:light-dark(#f6fafe,#0f1417);--on-surface:light-dark(#181c1f,#dfe3e7);--on-surface-variant:light-dark(#41484d,#c1c7ce);
+  --outline:light-dark(#71787e,#8b9297);--outline-variant:light-dark(#c1c7ce,#41484d);
+  --surface-container:light-dark(#ebeef3,#1c2024);--surface-container-high:light-dark(#e5e8ed,#262b2e);
+  --surface-container-highest:light-dark(#dfe3e7,#313539);
+  --standard:cubic-bezier(.2,0,0,1)}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,sans-serif;overflow-x:clip}
-header,main{padding-inline:max(5vw,16px)}
-header{background:var(--head);color:var(--headink);padding-block:28px 20px}
-header>*,main>*{max-width:860px;margin-inline:auto}
-h1{font-size:clamp(32px,5vw,44px);line-height:1.05;margin-block:0 18px;letter-spacing:-.02em}
-form{display:flex;flex-wrap:wrap;gap:10px}
-input,select,button{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:0 14px}
-input{flex:1 1 220px}button{cursor:pointer}
-:focus-visible{outline:3px solid #ff7a1a;outline-offset:2px}
-main{padding-block:8px 64px}
-h2{font-size:22px;line-height:1.2;margin-block:32px 4px}
-ol{list-style:none;padding:0;margin-block:0}
-.entry{display:grid;grid-template-columns:5.5em minmax(0,1fr);border-bottom:1px solid var(--line);padding-block:16px}
-time{color:var(--soft);font-variant-numeric:tabular-nums}
-.said{margin:0;font-size:18px;overflow-wrap:anywhere}
-.none{color:var(--soft);font-style:italic}
-.done{list-style:none;padding:0;margin:8px 0 0}
-.done li{display:grid;grid-template-columns:8.5em minmax(0,1fr);padding-block:2px}
-.kind{color:var(--soft)}
-.what{overflow-wrap:anywhere;white-space:pre-line}
-.failed .what{color:var(--bad)}.queued .what{color:var(--wait)}
-.meta{margin:8px 0 0;font-size:14px;color:var(--soft)}
-#note{padding-block:40px;color:var(--soft)}
-#more{margin-top:24px;display:block}
+body{margin:0;background:var(--surface);color:var(--on-surface);font:400 16px/24px Roboto,"Google Sans Text","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+header,main{max-width:912px;margin-inline:auto;padding-inline:24px}
+header{padding-block:24px 0}
+main{padding-bottom:64px}
+h1{font-size:28px;line-height:36px;font-weight:400;margin:0 0 20px}
+h2{font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;color:var(--primary);margin:28px 0 8px;padding-inline:16px}
+h2{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px}
+.total{font-weight:400;color:var(--on-surface-variant)}
+ol,ul{list-style:none;padding:0;margin:0}
+:focus-visible{outline:3px solid var(--secondary);outline-offset:2px}
 [hidden]{display:none!important}
-@media(max-width:560px){.entry{grid-template-columns:minmax(0,1fr)}.done li{grid-template-columns:minmax(0,1fr);padding-block:4px}}
+
+/* Timers */
+#timers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:8px;margin-bottom:24px}
+.timer{container-type:inline-size;background:var(--surface-container);border-radius:28px;padding:24px;
+  --leaf:var(--primary-container);--on-leaf:var(--on-primary-container)}
+.timer.paused{--leaf:var(--surface-container-highest);--on-leaf:var(--on-surface-variant)}
+.timer.done{--leaf:var(--tertiary-container);--on-leaf:var(--on-tertiary-container)}
+.face{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px 24px}
+.timer h3{font-size:22px;line-height:28px;font-weight:400;margin:0;overflow-wrap:anywhere}
+.name{flex:1 1 180px}
+.name p{margin:4px 0 0;font-size:14px;line-height:20px;letter-spacing:.25px;color:var(--on-surface-variant)}
+.clock{display:flex;gap:.28em;font-size:min(104px,calc(100cqi / (var(--digits) * .88)));line-height:1;font-weight:500}
+.pair{display:flex;gap:.06em}
+.unit{display:block;text-align:center;margin-top:8px;font-size:12px;line-height:16px;letter-spacing:.5px;color:var(--on-surface-variant)}
+.digit{position:relative;width:.72em;height:1.16em;perspective:4em;color:var(--on-leaf);font-variant-numeric:tabular-nums}
+.half{position:absolute;inset-inline:0;height:calc(50% - 1px);overflow:hidden;background:var(--leaf);text-align:center;backface-visibility:hidden;
+  transition:background-color .3s var(--standard)}
+.half span{display:block;height:1.16em;line-height:1.16em}
+.top{top:0;border-radius:.12em .12em 0 0;transform-origin:50% calc(100% + 1px)}
+.bottom{bottom:0;border-radius:0 0 .12em .12em;transform-origin:50% -1px}
+.bottom span{margin-top:calc(-.58em - 1px)}
+.top.flap{animation:fall .18s ease-in forwards}
+.bottom.flap{transform:rotateX(90deg);animation:land .22s .18s cubic-bezier(.2,.8,.4,1.25) forwards}
+@keyframes fall{to{transform:rotateX(-90deg)}}
+@keyframes land{to{transform:none}}
+.left{display:flex;gap:4px;height:4px;margin-top:24px}
+.left i{border-radius:2px;background:var(--secondary-container);flex:1 1 0}
+.left i:first-child{background:var(--primary);flex:none;transition:width .5s linear}
+.paused .left i:first-child{background:var(--outline)}
+
+/* Search bar and filter chips */
+form{display:grid;gap:16px}
+.search{display:flex;align-items:center;gap:16px;height:56px;padding-inline:16px;border-radius:28px;background:var(--surface-container-high);color:var(--on-surface-variant)}
+.search:focus-within{outline:3px solid var(--secondary);outline-offset:2px}
+.search svg{flex:none;width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:2}
+.search input{flex:1;height:100%;border:0;outline:0;background:none;color:var(--on-surface);font:inherit;padding:0}
+.search input::placeholder{color:var(--on-surface-variant);opacity:1}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
+.chip{position:relative;display:inline-flex;align-items:center;gap:8px;height:32px;padding-inline:16px;border:1px solid var(--outline-variant);border-radius:8px;
+  font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;color:var(--on-surface-variant);white-space:nowrap;cursor:pointer}
+.chip::after{content:"";position:absolute;inset:-5px 0}
+.chip input{position:absolute;opacity:0;inset:0;margin:0}
+.chip:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.chip:has(:checked){background:var(--secondary-container);color:var(--on-secondary-container);border-color:transparent;padding-inline-start:12px}
+.chip:has(:checked):hover{background:color-mix(in srgb,currentColor 8%,var(--secondary-container))}
+.chip:has(:checked)::before{content:"";width:6px;height:11px;margin:-3px 2px 0 4px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.chip:has(:focus-visible){outline:3px solid var(--secondary);outline-offset:2px}
+
+/* Timeline: a segmented list per day */
+#list ol{display:grid;gap:2px}
+.entry{display:grid;grid-template-columns:7em minmax(0,1fr);background:var(--surface-container);padding:16px;border-radius:4px}
+.entry:first-child{border-start-start-radius:20px;border-start-end-radius:20px}
+.entry:last-child{border-end-start-radius:20px;border-end-end-radius:20px}
+time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums}
+.said{margin:0;overflow-wrap:anywhere;letter-spacing:.15px;font-weight:500}
+.none{color:var(--on-surface-variant);font-weight:400}
+.done-list{margin-top:8px;font-size:14px;line-height:20px;letter-spacing:.25px}
+.done-list li{display:grid;grid-template-columns:8.5em minmax(0,1fr);padding-block:2px}
+.kind,.meta{color:var(--on-surface-variant)}
+.what{overflow-wrap:anywhere;white-space:pre-line}
+.details{display:flex;flex-wrap:wrap;gap:0 16px;color:var(--on-surface-variant)}
+.details b{font-weight:500;color:var(--on-surface)}
+.badge{display:inline-block;margin-inline-end:8px;padding:0 8px;border-radius:8px;font-size:12px;font-weight:500;letter-spacing:.5px}
+.failed .badge{background:var(--error-container);color:var(--on-error-container)}
+.queued .badge{background:var(--wait-container);color:var(--on-wait-container)}
+.meta{margin:8px 0 0;font-size:12px;line-height:16px;letter-spacing:.4px}
+#note{padding:40px 16px;margin:0;color:var(--on-surface-variant)}
+#more{display:block;margin:24px auto 0;height:40px;padding-inline:24px;border:0;border-radius:20px;cursor:pointer;
+  background:var(--secondary-container);color:var(--on-secondary-container);font:inherit;font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px}
+#more:hover{background:color-mix(in srgb,currentColor 8%,var(--secondary-container))}
+@media(max-width:600px){
+  header,main{padding-inline:16px}
+  .timer{padding:20px}
+  fieldset{flex-wrap:nowrap;overflow-x:auto;margin-inline:-16px;padding:6px 16px;margin-block:-6px;scrollbar-width:none}
+  .chip{flex:none}
+  .entry{grid-template-columns:minmax(0,1fr);gap:4px}
+  time{flex-direction:row-reverse;justify-content:flex-end;gap:8px}
+  .done-list li{grid-template-columns:minmax(0,1fr);padding-block:4px}
+}
+@media(prefers-reduced-motion:reduce){.flap{display:none}.half,.left i:first-child{transition:none}}
 </style>
 </head>
 <body>
 <header>
   <h1>Index timeline</h1>
+  <section id="timers" aria-label="Timers" hidden></section>
   <form id="filters" role="search">
-    <input id="q" type="search" placeholder="Search what was said or done" aria-label="Search">
-    <select id="kind" aria-label="Show">
-      <option value="">Everything</option>
-      <option value="failed">Problems only</option>
-    </select>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6"/></svg>
+      <input id="q" type="search" placeholder="Search what was said or done" aria-label="Search">
+    </label>
+    <fieldset id="kinds" aria-label="Show"></fieldset>
   </form>
 </header>
 <main>
@@ -61,7 +135,6 @@ const KINDS = {task:'Task', note:'Joplin note', event:'Calendar', message:'Messa
   media:'Sonarr / Radarr', home:'Home Assistant', timer:'Timer', yell:'Yell', status:'Status', test:'Test event', error:'Not handled'};
 const $ = id => document.getElementById(id);
 const url = location.pathname.replace(/\/+$/, '') + '/data';
-for (const [value, label] of Object.entries(KINDS)) $('kind').add(new Option(label, value));
 
 const make = (tag, cls, text) => {
   const el = document.createElement(tag);
@@ -72,30 +145,161 @@ const make = (tag, cls, text) => {
 const clock = d => d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
 const day = d => {
   const now = new Date(), yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (d.toDateString() === now.toDateString()) return 'Today';
-  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+  const full = d.toLocaleDateString([], {weekday:'long', day:'numeric', month:'long', year:'numeric'});
+  if (d.toDateString() === now.toDateString()) return 'Today, ' + full;
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday, ' + full;
+  return full;
+};
+const shortDay = d => d.toLocaleDateString([], {weekday:'short', day:'numeric', month:'short',
+  ...(d.getFullYear() !== new Date().getFullYear() && {year:'numeric'})});
+const size = bytes => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// Dates arrive as ISO text so they can be shown in the reader's own format. A bare date is a
+// calendar day, so it must not shift with the time zone.
+const DATED = ['Due', 'Starts', 'Ends', 'Delivered', 'Gave up'];
+const detailText = ({label, value}) => {
+  if (!DATED.includes(label)) return value;
+  const bare = /^(\d{4})-(\d\d)-(\d\d)$/.exec(value);
+  if (bare) return shortDay(new Date(bare[1], bare[2] - 1, bare[3]));
+  const at = new Date(value);
+  return `${shortDay(at)}, ${clock(at)}`;
 };
 
-let entries = [], more = false, request = 0;
+for (const [value, label] of [['', 'Everything'], ['failed', 'Problems only'], ...Object.entries(KINDS)]) {
+  const chip = make('label', 'chip'), radio = make('input');
+  Object.assign(radio, {type: 'radio', name: 'kind', value, defaultChecked: !value});
+  chip.append(radio, label);
+  $('kinds').append(chip);
+}
+const kind = () => $('filters').elements.kind.value;
+
+// ---- Timers: the server says how much is left, the page counts down between polls ----
+
+const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const UNITS = [['days', DAY, Infinity], ['hours', HOUR, 24], ['minutes', MINUTE, 60], ['seconds', SECOND, 60]];
+const timers = new Map();   // title -> view
+
+const half = (side, text, flap) => {
+  const el = make('div', `half ${side}${flap ? ' flap' : ''}`);
+  el.append(make('span', '', text));
+  return el;
+};
+function flip(digit, to) {
+  const from = digit.dataset.value;
+  if (from === to) return;
+  digit.dataset.value = to;
+  if (from === undefined) { digit.replaceChildren(half('top', to), half('bottom', to)); return; }
+  // The new top waits behind the falling old one; the old bottom stays until the new one lands on it.
+  const landing = half('bottom', to, true);
+  digit.replaceChildren(half('top', to), half('bottom', matchMedia('(prefers-reduced-motion:reduce)').matches ? to : from), half('top', from, true), landing);
+  landing.addEventListener('animationend', () => digit.replaceChildren(half('top', to), half('bottom', to)));
+}
+
+function timerView(t) {
+  const el = make('article', 'timer'), face = make('div', 'face'), name = make('div', 'name');
+  const status = make('p'), clockEl = make('div', 'clock'), left = make('div', 'left'), bar = make('i');
+  const units = UNITS.filter(([, size]) => size <= MINUTE || t.durationMs >= size).map(([label, size, wrap]) => {
+    const group = make('div'), pair = make('div', 'pair'), digits = [make('div', 'digit'), make('div', 'digit')];
+    pair.append(...digits);
+    group.append(pair, make('span', 'unit', label));
+    clockEl.append(group);
+    return {label, size, wrap, digits};
+  });
+  clockEl.style.setProperty('--digits', units.length * 2);
+  clockEl.setAttribute('role', 'timer');
+  name.append(make('h3', '', t.title), status);
+  face.append(name, clockEl);
+  left.append(bar, make('i'));
+  el.append(face, left);
+  return {el, status, clock: clockEl, bar, units, duration: t.durationMs, end: 0, paused: null, doneAt: 0};
+}
+
+const timeLeft = v => v.paused ?? Math.max(0, v.end - Date.now());
+const endLabel = end => {
+  const d = new Date(end);
+  return 'Ends ' + (d.toDateString() === new Date().toDateString() ? 'at ' : d.toLocaleDateString([], {weekday: 'long'}) + ' at ') + clock(d);
+};
+function tick() {
+  for (const [title, v] of timers) {
+    const left = timeLeft(v);
+    if (!left && !v.doneAt) v.doneAt = Date.now();
+    if (v.doneAt && Date.now() - v.doneAt > MINUTE) { v.el.remove(); timers.delete(title); continue; }
+    const shown = Math.ceil(left / SECOND) * SECOND;
+    for (const {size, wrap, digits} of v.units) {
+      const text = String(Math.floor(shown / size) % wrap).padStart(2, '0');
+      digits.forEach((digit, i) => flip(digit, text[i]));
+    }
+    const status = v.doneAt ? 'Done' : v.paused !== null ? 'Paused' : endLabel(v.end);
+    if (v.status.textContent !== status) v.status.textContent = status;
+    v.clock.setAttribute('aria-label', v.units.map(u => `${Math.floor(shown / u.size) % u.wrap} ${u.label}`).join(' ') + ' left');
+    v.el.className = 'timer' + (v.doneAt ? ' done' : v.paused !== null ? ' paused' : '');
+    v.bar.style.width = `${Math.min(100, left / v.duration * 100)}%`;
+  }
+  $('timers').hidden = !timers.size;
+}
+function syncTimers(list) {
+  const running = new Set(list.map(t => t.title));
+  for (const [title, v] of timers) {
+    if (running.has(title) || v.doneAt) continue;
+    // Gone with next to nothing left means it finished; otherwise it was stopped.
+    if (v.paused === null && timeLeft(v) < 3 * SECOND) v.end = Date.now();
+    else { v.el.remove(); timers.delete(title); }
+  }
+  for (const t of list) {
+    let v = timers.get(t.title);
+    if (v?.doneAt && t.leftMs < 3 * SECOND) continue;   // this page got to zero just before the server
+    if (!v || v.doneAt || v.duration !== t.durationMs) {
+      v?.el.remove();
+      timers.set(t.title, v = timerView(t));
+    }
+    const end = Date.now() + t.leftMs;
+    // Small differences are network delay; correcting them would make the clock stutter.
+    if (v.paused !== null || Math.abs(v.end - end) > 750) v.end = end;
+    v.paused = t.paused ? t.leftMs : null;
+  }
+  const order = [...timers.values()].sort((a, b) => timeLeft(a) - timeLeft(b)).map(v => v.el);
+  if (order.some((el, i) => $('timers').children[i] !== el)) $('timers').replaceChildren(...order);
+  tick();
+}
+setInterval(tick, 200);
+
+// ---- Timeline ----
+
+let entries = [], more = false, request = 0, revision;
 
 function row(e) {
   const at = new Date(e.at), li = make('li', 'entry'), body = make('div');
-  const time = make('time', '', clock(at));
+  const time = make('time');
+  time.append(make('span', '', clock(at)), make('span', '', shortDay(at)));
   time.dateTime = e.at;
   time.title = at.toLocaleString();
   body.append(e.transcription ? make('p', 'said', e.transcription) : make('p', 'said none', e.hasAudio ? 'Audio without a transcription' : 'Nothing was said'));
-  const done = make('ul', 'done');
+  const done = make('ul', 'done-list');
   for (const a of e.actions) {
     const item = make('li', a.state);
-    const prefix = a.state === 'failed' ? 'Failed: ' : a.state === 'queued' ? 'Queued for retry: ' : '';
-    item.append(make('span', 'kind', KINDS[a.kind] || a.kind), make('span', 'what', prefix + a.text));
+    const what = make('span', 'what'), badge = {failed: 'Failed', queued: 'Queued for retry'}[a.state];
+    if (badge) what.append(make('span', 'badge', badge));
+    what.append(a.text);
+    if (a.details) {
+      const details = make('div', 'details');
+      for (const d of a.details) {
+        const one = make('span', '', d.label + ' ');
+        one.append(make('b', '', detailText(d)));
+        details.append(one);
+      }
+      what.append(details);
+    }
+    item.append(make('span', 'kind', KINDS[a.kind] || a.kind), what);
     done.append(item);
   }
   if (!e.actions.length) done.append(make('li', 'none', e.failed ? 'Failed before anything was done' : 'No action taken'));
   body.append(done);
-  const meta = [`Handled in ${(e.durationMs / 1000).toFixed(1)} s`];
-  if (e.client) meta.unshift(`From ${e.client}`);
+  const meta = [`${e.client ? `From ${e.client}, handled` : 'Handled'} in ${(e.durationMs / 1000).toFixed(1)} s`];
+  if (e.sortedBy) meta.push(`sorted by ${e.sortedBy}`);
+  if (e.sortingFailed) meta.push('AI sorting failed (default settings used)');
+  if (e.whisper) meta.push('transcribed by Whisper');
+  if (e.hasAudio) meta.push('audio' + (e.audioBytes ? ` ${size(e.audioBytes)}` : ' attached'));
   // Only worth saying when the note arrived noticeably later than it was spoken.
   if (e.recordedAt && at - new Date(e.recordedAt) > 120000) meta.push(`recorded ${new Date(e.recordedAt).toLocaleString()}`);
   body.append(make('p', 'meta', meta.join(', ')));
@@ -111,18 +315,24 @@ function draw() {
     if (label !== current) {
       current = label;
       ol = make('ol');
-      out.append(make('h2', '', label), ol);
+      const sameDay = entries.filter(x => day(new Date(x.at)) === label);
+      const problems = sameDay.filter(x => x.failed || x.actions.some(a => a.state === 'failed')).length;
+      const heading = make('h2', '', label);
+      // The oldest day shown may only be partly loaded, so its total would be wrong.
+      if (!more || sameDay.at(-1) !== entries.at(-1))
+        heading.append(make('span', 'total', count(sameDay.length, 'note') + (problems ? `, ${count(problems, 'problem')}` : '')));
+      out.append(heading, ol);
     }
     ol.append(row(e));
   }
   $('list').replaceChildren(out);
   $('more').hidden = !more;
-  note(entries.length ? '' : $('q').value || $('kind').value ? 'Nothing matches. Try a different search or show everything.' : 'Nothing yet. The next note you record will appear here.');
+  note(entries.length ? '' : $('q').value || kind() ? 'Nothing matches. Try a different search or show everything.' : 'Nothing yet. The next note you record will appear here.');
 }
 function note(text) { $('note').textContent = text; $('note').hidden = !text; }
 
 async function fetchPage(extra) {
-  const res = await fetch(url + '?' + new URLSearchParams({q: $('q').value, kind: $('kind').value, ...extra}));
+  const res = await fetch(url + '?' + new URLSearchParams({q: $('q').value, kind: kind(), ...extra}));
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.json();
 }
@@ -130,8 +340,13 @@ async function load(mode) {
   const mine = mode === 'new' ? request : ++request;
   const newest = entries[0]?.id, oldest = entries.at(-1)?.id;
   try {
-    const page = await fetchPage(mode === 'older' ? {before: oldest} : mode === 'new' && newest ? {after: newest, limit: 200} : {});
+    const page = await fetchPage(mode === 'older' ? {before: oldest} : mode === 'new' && newest ? {after: newest, limit: 200}
+      : mode === 'reload' ? {limit: Math.min(200, Math.max(50, entries.length))} : {});
+    syncTimers(page.timers);
     if (mine !== request) return;   // the filters changed while this was loading
+    // A queued task was delivered since: fetch what's on screen again.
+    if (mode === 'new' && revision !== undefined && revision !== page.revision) { revision = page.revision; return load('reload'); }
+    revision = page.revision;
     if (mode === 'older') { entries = entries.concat(page.entries); more = page.more; }
     else if (mode === 'new' && newest) {
       if (!page.entries.length && $('note').hidden) return;
@@ -146,10 +361,11 @@ async function load(mode) {
 
 let typing;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(load, 250); });
-$('kind').addEventListener('change', () => load());
+$('kinds').addEventListener('change', () => load());
 $('filters').addEventListener('submit', e => { e.preventDefault(); load(); });
 $('more').addEventListener('click', () => load('older'));
-setInterval(() => { if (!document.hidden) load('new'); }, 15000);
+setInterval(() => { if (!document.hidden) load('new'); }, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) load('new'); });
 load();
 }
 </script>

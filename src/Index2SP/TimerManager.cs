@@ -2,6 +2,10 @@ using System.Text.Json;
 
 namespace Index2SP;
 
+/// <summary>A timer as shown on the timeline page.</summary>
+/// <param name="LeftMs">Time left rather than an end time, so a viewer's clock doesn't have to match.</param>
+public sealed record TimerStatus(string Title, long DurationMs, long LeftMs, bool Paused);
+
 /// <summary>
 /// Spoken countdown timers. Each one announces the time left when half and a quarter of it remain,
 /// and again when it's done. Kept on disk, so timers carry on across an app restart; times are
@@ -52,6 +56,17 @@ public sealed class TimerManager : IDisposable
     }
 
     public void Start() => _ticker ??= new Timer(_ => Tick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+    /// <summary>Every timer that's running or paused, soonest first.</summary>
+    public List<TimerStatus> Snapshot()
+    {
+        lock (_gate)
+        {
+            var now = _now();
+            return _timers.OrderBy(t => t.Left(now)).Select(t => new TimerStatus(Capitalize(t.Title),
+                (long)t.Duration.TotalMilliseconds, (long)t.Left(now).TotalMilliseconds, t.PausedWith is not null)).ToList();
+        }
+    }
 
     /// <summary>Carries out a spoken timer request and announces the outcome. Returns what was
     /// announced, or null when the text isn't a timer request.</summary>

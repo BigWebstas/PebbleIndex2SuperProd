@@ -40,7 +40,7 @@ public sealed class AiTaskClassifier : IDisposable
         bool EventAllDay, bool IsMessage, string? MessageRecipient, string? MessageText, string? MessagePlatform,
         bool IsWebSearch, string? WebSearchQuery, string? ShoppingMerchant, int? Priority, string? MediaKind = null,
         string? MediaTitle = null, string? HomeAction = null, List<string>? HomeEntityIds = null, bool IsQuestion = false, string? QuestionText = null,
-        string? HomeAnswer = null);
+        string? HomeAnswer = null, string? SortedBy = null);
 
     /// <param name="joplinTags">Existing Joplin tags, only consulted (and only asked of the AI)
     /// while <see cref="AppConfig.AiClassifierConfig.RequireTags"/> is on. Pass an empty list
@@ -80,6 +80,7 @@ public sealed class AiTaskClassifier : IDisposable
         var prompt = BuildPrompt(transcription, projects, tags, joplinTags, requireTags, referenceTime, includeMessage, includeWebSearch, includeMedia, homeEntities, includeQuestion);
 
         var primary = _config.Provider;
+        var used = primary;
         var args = await TryClassifyWithProviderAsync(primary, prompt, fields, ct);
 
         if (args is null)
@@ -88,6 +89,7 @@ public sealed class AiTaskClassifier : IDisposable
             if (!string.IsNullOrWhiteSpace(fallback) && fallback != primary)
             {
                 _log.Warn($"AI classify ({primary}) failed — trying fallback provider {fallback}");
+                used = fallback;
                 args = await TryClassifyWithProviderAsync(fallback, prompt, fields, ct);
             }
         }
@@ -98,8 +100,17 @@ public sealed class AiTaskClassifier : IDisposable
             return null;
         }
 
-        return BuildClassification(args, projects, tags, joplinTags, requireTags, includeMessage, includeWebSearch, includeMedia, homeEntities, includeQuestion);
+        return BuildClassification(args, projects, tags, joplinTags, requireTags, includeMessage, includeWebSearch, includeMedia, homeEntities, includeQuestion)
+            with { SortedBy = DisplayName(used) };
     }
+
+    private string DisplayName(string provider) => provider switch
+    {
+        "gemini" => $"Gemini ({_config.GeminiModel})",
+        "openai" => $"OpenAI ({_config.OpenAiModel})",
+        "ollama" => $"Ollama ({_config.OllamaModel})",
+        _ => $"Claude ({_config.Model})",
+    };
 
     /// <summary>One provider attempt: null on any failure (no credential, network, timeout,
     /// malformed response, or a response with no usable tool call) — never throws, so the caller

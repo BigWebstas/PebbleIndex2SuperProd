@@ -22,7 +22,7 @@ internal static class TimelineSite
     });
 
     /// <summary>Settings are read per request, so tray changes apply without restarting the listener.</summary>
-    public static void Map(WebApplication app, AppConfig config, Logger log, Func<TimelineStore?> store)
+    public static void Map(WebApplication app, AppConfig config, Logger log, Func<TimelineStore?> store, Func<TimerManager?> timers)
     {
         app.MapGet(Path, (Delegate)(async (HttpContext ctx) =>
         {
@@ -40,7 +40,7 @@ internal static class TimelineSite
             var (entries, more) = store() is { } s
                 ? s.Query(q, kind, before, after, Math.Clamp(limit ?? 50, 1, MaxPageSize))
                 : (new List<TimelineEntry>(), false);
-            return Results.Json(new { entries, more });
+            return Results.Json(new { entries, more, revision = store()?.Revision ?? 0, timers = timers()?.Snapshot() ?? new() });
         }));
     }
 

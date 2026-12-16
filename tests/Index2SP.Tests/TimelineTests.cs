@@ -89,6 +89,59 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Data_includes_the_timers()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        timers.TryHandle("set a pasta timer for 20 minutes");
+        await using var site = await Site.StartAsync(_dir, true, Password, timers);
+
+        var json = await (await site.GetAsync("/timeline/data", Password)).Content.ReadAsStringAsync();
+        var timer = Assert.Single(JsonDocument.Parse(json).RootElement.GetProperty("timers").EnumerateArray());
+        Assert.Equal("Pasta timer", timer.GetProperty("title").GetString());
+        Assert.Equal(1_200_000, timer.GetProperty("durationMs").GetInt64());
+        Assert.InRange(timer.GetProperty("leftMs").GetInt64(), 1_100_000, 1_200_000);
+        Assert.False(timer.GetProperty("paused").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Tasks_show_where_they_were_filed_and_when_a_queued_one_was_delivered()
+    {
+        using var fake = new FakeServices();
+        await using var site = await Site.StartAsync(_dir, true, Password, configure: fake.Configure);
+
+        await site.PostAsync("remind me to buy milk on Friday");
+        fake.TasksDown = true;
+        await site.PostAsync("remind me to buy milk on Friday");
+
+        var entries = await site.EntriesAsync();
+        var created = entries[1].GetProperty("actions")[0];
+        Assert.Equal("Ollama (tiny)", entries[1].GetProperty("sortedBy").GetString());
+        Assert.Equal("ok", created.GetProperty("state").GetString());
+        Assert.Equal(new[] { "Project=Home", "Tags=Errands", "Due=2026-12-18", "Priority=High" },
+            created.GetProperty("details").EnumerateArray().Select(d => $"{d.GetProperty("label")}={d.GetProperty("value")}"));
+        Assert.Equal("queued", entries[0].GetProperty("actions")[0].GetProperty("state").GetString());
+
+        site.Store.ResolveQueued("Buy milk");
+
+        var delivered = new TimelineStore(_dir, new Logger()).Query(null, null, null, null, 1).Entries.Single().Actions.Single();
+        Assert.Equal("ok", delivered.State);
+        Assert.Equal("Delivered", delivered.Details!.Last().Label);
+        Assert.Equal(1, site.Store.Revision);
+    }
+
+    [Fact]
+    public async Task A_failed_ai_sort_is_shown()
+    {
+        using var fake = new FakeServices { AiDown = true };
+        await using var site = await Site.StartAsync(_dir, true, Password, configure: fake.Configure);
+        await site.PostAsync("buy milk");
+
+        var entry = (await site.EntriesAsync())[0];
+        Assert.True(entry.GetProperty("sortingFailed").GetBoolean());
+        Assert.Equal("ok", entry.GetProperty("actions")[0].GetProperty("state").GetString());
+    }
+
+    [Fact]
     public async Task Nothing_is_recorded_while_disabled()
     {
         await using var site = await Site.StartAsync(_dir, false, Password);
@@ -98,7 +151,7 @@ public class TimelineTests : IDisposable
 
     private sealed class Site(WebhookServer server, HttpClient http) : IAsyncDisposable
     {
-        public static async Task<Site> StartAsync(string dir, bool enabled, string password)
+        public static async Task<Site> StartAsync(string dir, bool enabled, string password, TimerManager? timers = null, Action<AppConfig>? configure = null)
         {
             var probe = new TcpListener(IPAddress.Loopback, 0);
             probe.Start();
@@ -106,13 +159,23 @@ public class TimelineTests : IDisposable
             probe.Stop();
 
             var config = new AppConfig { Port = port, Timeline = new() { Enabled = enabled, Password = password } };
+            configure?.Invoke(config);
             var log = new Logger();
-            var server = new WebhookServer(config, log, null!, null!, null!)
+            var server = new WebhookServer(config, log, new CaptureTagResolver(config.SuperProductivity, log), new Outbox(dir, log),
+                new AiTaskClassifier(config.AiClassifier, log))
             {
-                Timeline = new TimelineStore(dir, log), StatusReport = () => "All good",
+                Timeline = new TimelineStore(dir, log), StatusReport = () => "All good", Timers = timers,
             };
             await server.StartAsync();
             return new Site(server, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") });
+        }
+
+        public TimelineStore Store => server.Timeline!;
+
+        public async Task<JsonElement> EntriesAsync()
+        {
+            var json = await (await GetAsync("/timeline/data", Password)).Content.ReadAsStringAsync();
+            return JsonDocument.Parse(json).RootElement.GetProperty("entries");
         }
 
         public Task<HttpResponseMessage> GetAsync(string path, string? password)
@@ -133,5 +196,58 @@ public class TimelineTests : IDisposable
             http.Dispose();
             await server.DisposeAsync();
         }
+    }
+
+    /// <summary>Super Productivity and Ollama on one port.</summary>
+    private sealed class FakeServices : IDisposable
+    {
+        private readonly HttpListener _listener = new();
+        private readonly string _url;
+        public bool TasksDown { get; set; }
+        public bool AiDown { get; set; }
+
+        public FakeServices()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            _url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}";
+            probe.Stop();
+            _listener.Prefixes.Add(_url + "/");
+            _listener.Start();
+            _ = Task.Run(async () =>
+            {
+                while (_listener.IsListening)
+                {
+                    HttpListenerContext ctx;
+                    try { ctx = await _listener.GetContextAsync(); }
+                    catch (Exception) { return; }
+                    var (status, reply) = ctx.Request.Url!.AbsolutePath switch
+                    {
+                        "/projects" => (200, """{"ok":true,"data":[{"id":"p1","title":"Home"}]}"""),
+                        "/tags" => (200, """{"ok":true,"data":[{"id":"t1","title":"Errands"}]}"""),
+                        "/tasks" when !TasksDown => (200, """{"ok":true,"data":{"id":"new"}}"""),
+                        "/api/chat" when !AiDown => (200, """
+                            {"message":{"tool_calls":[{"function":{"name":"classify","arguments":{"projectId":"p1","tagIds":["t1"],
+                            "taskTitle":"Buy milk","priority":"high","isCalendarEvent":true,"eventTitle":"Buy milk",
+                            "eventStart":"2026-12-18T00:00:00Z","eventAllDay":true}}}]}}
+                            """),
+                        _ => (503, ""),
+                    };
+                    ctx.Response.StatusCode = status;
+                    ctx.Response.Close(Encoding.UTF8.GetBytes(reply), willBlock: false);
+                }
+            });
+        }
+
+        public void Configure(AppConfig config)
+        {
+            config.SuperProductivity.BaseUrl = _url;
+            config.AiClassifier.Enabled = true;
+            config.AiClassifier.Provider = "ollama";
+            config.AiClassifier.OllamaBaseUrl = _url;
+            config.AiClassifier.OllamaModel = "tiny";
+        }
+
+        public void Dispose() => _listener.Close();
     }
 }

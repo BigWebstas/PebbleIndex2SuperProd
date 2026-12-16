@@ -73,7 +73,22 @@ public sealed class WebhookServer : IAsyncDisposable
     /// <summary>The timeline entry of the webhook being processed, reachable from every step it runs.</summary>
     private readonly AsyncLocal<TimelineEntry?> _entry = new();
 
-    private void Note(string kind, string text, bool ok = true) => _entry.Value?.Add(kind, text, ok ? "ok" : "failed");
+    private void Note(string kind, string text, bool ok = true, params (string Label, string? Value)[] details) =>
+        _entry.Value?.Add(kind, text, ok ? "ok" : "failed", details);
+
+    /// <summary>Where a task was filed. Ids whose name isn't known (AI sorting is off) are left out.</summary>
+    private (string, string?)[] TaskDetails(SpTaskRequest task)
+    {
+        var names = _entry.Value?.Names ?? new();
+        return new[]
+        {
+            ("Project", task.ProjectId is null ? null : names.GetValueOrDefault(task.ProjectId)),
+            ("Tags", string.Join(", ", (task.TagIds ?? new()).Select(id => names.GetValueOrDefault(id)).OfType<string>())),
+            ("Due", task.DueDay ?? (task.DueWithTime is { } ms
+                ? TimelineDetail.Date(DateTimeOffset.FromUnixTimeMilliseconds(ms), allDay: false) : null)),
+            ("Priority", task.Priority switch { 1 => "Low", 2 => "Medium", 3 => "High", _ => null }),
+        };
+    }
 
     /// <summary>A short utterance containing "status" — "status", "what's the status", "service
     /// status". Capped at six words so a task like "check the order status with the bank today"
@@ -168,7 +183,7 @@ public sealed class WebhookServer : IAsyncDisposable
         app.MapPost(_webhookPath, (Delegate)HandleWebhookAsync);
 
         if (!string.Equals(_webhookPath, TimelineSite.Path, StringComparison.OrdinalIgnoreCase))
-            TimelineSite.Map(app, _config, _log, () => Timeline);
+            TimelineSite.Map(app, _config, _log, () => Timeline, () => Timers);
 
         // Any other path -> 404 with a hint (helps while wiring up the tunnel).
         app.MapFallback(() => Results.Json(
@@ -384,6 +399,7 @@ public sealed class WebhookServer : IAsyncDisposable
             Client = payload.Client,
             Transcription = payload.Transcription,
             HasAudio = payload.HasAudio,
+            AudioBytes = payload.AudioSizeBytes,
             Failed = true,   // until it finishes without throwing
         };
         _entry.Value = entry;
@@ -438,7 +454,11 @@ public sealed class WebhookServer : IAsyncDisposable
                 {
                     _log.Info($"Whisper ASR transcribed audio from {remote} ({uploadMemory.Length} bytes): \"{text}\"");
                     payload = payload with { Transcription = text };
-                    if (_entry.Value is { } entry) entry.Transcription = text;
+                    if (_entry.Value is { } entry)
+                    {
+                        entry.Transcription = text;
+                        entry.Whisper = true;
+                    }
                 }
                 else
                 {
@@ -581,7 +601,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Info($"Created Super Productivity task{(result.TaskId is null ? "" : $" {result.TaskId}")}" +
                       $"{(result.ViaSuperSync ? " via SuperSync" : "")}: \"{task.Title}\"");
             TaskCreated?.Invoke(task.Title, result.TaskId);
-            Note("task", task.Title);
+            Note("task", task.Title, details: TaskDetails(task));
             return new TaskOutcome(task.Title, result.TaskId, false, null);
         }
         catch (SpApiException ex) when (ex.Permanent)
@@ -589,7 +609,7 @@ public sealed class WebhookServer : IAsyncDisposable
             // Retrying the same request can't help (bad token, rejected body) — fail loudly.
             _log.Error($"Super Productivity rejected task \"{task.Title}\" — not queued", ex);
             WebhookFailed?.Invoke(ex.Message);
-            Note("task", $"{task.Title} ({ex.Message})", ok: false);
+            Note("task", $"{task.Title} ({ex.Message})", ok: false, TaskDetails(task));
             return new TaskOutcome(task.Title, null, false, ex.Message);
         }
         catch (Exception ex) when (ex is SpApiException or HttpRequestException or TaskCanceledException)
@@ -598,7 +618,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _log.Warn($"Could not deliver task \"{task.Title}\" now ({ex.Message}) — queuing for retry");
             _outbox.Enqueue(task);
             TaskQueued?.Invoke(task.Title);
-            _entry.Value?.Add("task", task.Title, "queued");
+            _entry.Value?.Add("task", task.Title, "queued", TaskDetails(task));
             return new TaskOutcome(task.Title, null, true, null);
         }
     }
@@ -641,6 +661,8 @@ public sealed class WebhookServer : IAsyncDisposable
 
             var projects = await projectsTask;
             var tags = await tagsTask;
+            if (_entry.Value is { } noted)
+                foreach (var item in projects.Concat(tags)) noted.Names[item.Id] = item.Title;
             var joplinTags = joplinTagsTask is null ? Array.Empty<SpNamedItem>() : await joplinTagsTask;
             var homeEntities = homeEntitiesTask is null ? Array.Empty<HomeAssistantClient.Entity>() : await homeEntitiesTask;
 
@@ -665,6 +687,11 @@ public sealed class WebhookServer : IAsyncDisposable
             var result = await _classifier.ClassifyAsync(
                 transcription, projects, tags, joplinTags, referenceTime, _config.Beeper.Enabled, includeWebSearch,
                 _config.Sonarr.Enabled || _config.Radarr.Enabled, homeEntities, includeQuestion, CancellationToken.None);
+            if (_entry.Value is { } sorted)
+            {
+                sorted.SortedBy = result?.SortedBy;
+                sorted.SortingFailed = result is null;
+            }
             if (result is null) return new AiRoutingResult(null, false);
 
             if (result.ProjectId is not null) taskReq.ProjectId = result.ProjectId;
@@ -775,6 +802,7 @@ public sealed class WebhookServer : IAsyncDisposable
         catch (Exception ex) when (ex is SpApiException or HttpRequestException or TaskCanceledException)
         {
             _log.Warn($"AI classify skipped (couldn't load projects/tags): {ex.Message}");
+            if (_entry.Value is { } entry) entry.SortingFailed = true;
             return new AiRoutingResult(null, false);
         }
     }
@@ -810,7 +838,7 @@ public sealed class WebhookServer : IAsyncDisposable
             using var joplin = new JoplinClient(_config.Joplin);
             await joplin.CreateNoteAsync(title, body, tagTitles, CancellationToken.None);
             _log.Info($"Sent note to Joplin: \"{title}\"" + (tagTitles is { Count: > 0 } ? $" [{string.Join(',', tagTitles)}]" : ""));
-            Note("note", title);
+            Note("note", title, details: ("Tags", string.Join(", ", tagTitles ?? Array.Empty<string>())));
             return true;
         }
         catch (Exception ex) when (ex is JoplinApiException or HttpRequestException or TaskCanceledException)
@@ -834,7 +862,8 @@ public sealed class WebhookServer : IAsyncDisposable
             using var calendar = new GoogleCalendarClient(_config.GoogleCalendar);
             await calendar.CreateEventAsync(title, description, start, end, allDay, CancellationToken.None);
             _log.Info($"Created Google Calendar event: \"{title}\" at {start:yyyy-MM-dd HH:mm zzz}" + (allDay ? " (all day)" : ""));
-            Note("event", $"{title}, {start.ToString(allDay ? "ddd d MMM yyyy" : "ddd d MMM yyyy HH:mm")}");
+            Note("event", title, true, ("Starts", TimelineDetail.Date(start, allDay)),
+                ("Ends", allDay || end is null ? null : TimelineDetail.Date(end.Value, false)));
             return true;
         }
         catch (Exception ex) when (ex is GoogleCalendarApiException or HttpRequestException or TaskCanceledException)
@@ -1079,7 +1108,7 @@ public sealed class WebhookServer : IAsyncDisposable
             var chat = candidates[0];
             await beeper.SendMessageAsync(chat.ChatId, text, CancellationToken.None);
             _log.Info($"Sent Beeper message to {chat.Title} [{chat.Network}]: \"{text}\"");
-            Note("message", $"To {chat.Title} on {chat.Network}: {text}");
+            Note("message", text, true, ("To", chat.Title), ("On", chat.Network));
             return true;
         }
         catch (Exception ex) when (ex is BeeperApiException or HttpRequestException or TaskCanceledException)
