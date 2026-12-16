@@ -14,13 +14,21 @@ public sealed class OllamaClient : IDisposable
 
     public OllamaClient(string baseUrl, int timeoutSeconds)
     {
-        var normalized = string.IsNullOrWhiteSpace(baseUrl) ? "http://127.0.0.1:11434" : baseUrl.TrimEnd('/');
         var handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
         _http = new HttpClient(handler, disposeHandler: true)
         {
-            BaseAddress = new Uri(normalized + "/"),
+            BaseAddress = new Uri(NormalizeUrl(baseUrl) + "/"),
             Timeout = TimeSpan.FromSeconds(timeoutSeconds),
         };
+    }
+
+    /// <summary>Accepts what people actually type: "192.168.1.5:11434" and "localhost:11434" get the
+    /// http:// they're missing, and blank means the local default.</summary>
+    public static string NormalizeUrl(string? baseUrl)
+    {
+        var url = baseUrl?.Trim().TrimEnd('/') ?? "";
+        if (url.Length == 0) return "http://127.0.0.1:11434";
+        return url.Contains("://") ? url : "http://" + url;
     }
 
     /// <summary>Locally-pulled models (as shown by `ollama list`), for the tray's model picker

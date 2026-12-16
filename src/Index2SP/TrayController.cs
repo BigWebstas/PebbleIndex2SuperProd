@@ -256,7 +256,7 @@ public sealed class TrayController : IDisposable
         menu.Add(Action("Copy webhook URL", CopyWebhookUrl));
         var checkMenu = new NativeMenu();
         checkMenu.Add(Action("Test all connections", () => _ = RunAllConnectionsTestAsync()));
-        checkMenu.Add(Action("Refresh projects, tags & notebooks", () => _ = RefreshListsAsync(notifyOnError: true)));
+        checkMenu.Add(Action("Refresh projects, tags, notebooks & AI models", () => _ = RefreshListsAsync(notifyOnError: true)));
         menu.Add(new NativeMenuItem("Check & refresh") { Menu = checkMenu });
         menu.Add(new NativeMenuItemSeparator());
 
@@ -713,7 +713,7 @@ public sealed class TrayController : IDisposable
         m.Add(Disabled(string.IsNullOrWhiteSpace(cfg.ApiKey) ? "No API key set" : "API key is set"));
         m.Add(Disabled(_claudeModels.Count > 0
             ? $"{_claudeModels.Count} models loaded from your account"
-            : "Showing built-in defaults — Refresh projects, tags & notebooks to pull your account's real list"));
+            : "Showing built-in defaults — Refresh projects, tags, notebooks & AI models to pull your account's real list"));
         return m;
     }
 
@@ -728,7 +728,7 @@ public sealed class TrayController : IDisposable
         m.Add(Disabled(string.IsNullOrWhiteSpace(cfg.GeminiApiKey) ? "No API key set" : "API key is set"));
         m.Add(Disabled(_geminiModels.Count > 0
             ? $"{_geminiModels.Count} models loaded from your account"
-            : "Showing built-in defaults — Refresh projects, tags & notebooks to pull your account's real list"));
+            : "Showing built-in defaults — Refresh projects, tags, notebooks & AI models to pull your account's real list"));
         return m;
     }
 
@@ -764,7 +764,7 @@ public sealed class TrayController : IDisposable
 
         if (_ollamaModels.Count == 0)
         {
-            m.Add(new NativeMenuItem("(run “Refresh projects, tags & notebooks” with the server reachable)") { IsEnabled = false });
+            m.Add(new NativeMenuItem("(run “Refresh projects, tags, notebooks & AI models” with the server reachable)") { IsEnabled = false });
             return m;
         }
 
@@ -839,7 +839,7 @@ public sealed class TrayController : IDisposable
 
         if (_projects.Count == 0)
         {
-            m.Add(new NativeMenuItem("(run “Refresh projects, tags & notebooks”)") { IsEnabled = false });
+            m.Add(new NativeMenuItem("(run “Refresh projects, tags, notebooks & AI models”)") { IsEnabled = false });
             return m;
         }
 
@@ -911,7 +911,7 @@ public sealed class TrayController : IDisposable
 
         if (_joplinTags.Count == 0)
         {
-            m.Add(new NativeMenuItem("(run “Refresh projects, tags & notebooks”)") { IsEnabled = false });
+            m.Add(new NativeMenuItem("(run “Refresh projects, tags, notebooks & AI models”)") { IsEnabled = false });
             return m;
         }
 
@@ -954,7 +954,7 @@ public sealed class TrayController : IDisposable
 
         if (_notebooks.Count == 0)
         {
-            m.Add(new NativeMenuItem("(run “Refresh projects, tags & notebooks”)") { IsEnabled = false });
+            m.Add(new NativeMenuItem("(run “Refresh projects, tags, notebooks & AI models”)") { IsEnabled = false });
             return m;
         }
 
@@ -1008,7 +1008,7 @@ public sealed class TrayController : IDisposable
 
         if (_calendars.Count == 0)
         {
-            m.Add(new NativeMenuItem("(run “Refresh projects, tags & notebooks” once connected)") { IsEnabled = false });
+            m.Add(new NativeMenuItem("(run “Refresh projects, tags, notebooks & AI models” once connected)") { IsEnabled = false });
             return m;
         }
 
@@ -2348,99 +2348,54 @@ public sealed class TrayController : IDisposable
 
     private async Task RefreshListsAsync(bool notifyOnError)
     {
-        var projects = await FetchAsync(c => c.GetProjectsAsync(), "projects", notifyOnError);
-        if (projects is not null) _projects = projects;
-        var tags = await FetchAsync(c => c.GetTagsAsync(), "tags", notifyOnError);
-        if (tags is not null) _tags = tags;
-
-        if (_config.Joplin.Enabled && !string.IsNullOrWhiteSpace(_config.Joplin.AuthToken))
+    /// <summary>Reloads every pick list in the menu. Each source loads on its own, so one that is
+    /// down, slow or misconfigured never keeps the others from updating.</summary>
+        async Task LoadAsync(string what, bool configured, Func<Task> load)
         {
-            try
+            if (!configured) return;
+            try { await load(); }
+            catch (Exception ex)
+            {
+                _log.Warn($"Couldn't load {what}: {ex.Message}");
+                if (notifyOnError) Notify($"Couldn't load {what}", ex.Message, NotifyKind.Error);
+            }
+        }
+
+        var ai = _config.AiClassifier;
+        await Task.WhenAll(
+            LoadAsync("projects", true, async () =>
+            {
+                using var sp = new SuperProductivityClient(_config.SuperProductivity);
+                _projects = await sp.GetProjectsAsync();
+            }),
+            LoadAsync("tags", true, async () =>
+            {
+                using var sp = new SuperProductivityClient(_config.SuperProductivity);
+                _tags = await sp.GetTagsAsync();
+            }),
+            LoadAsync("Joplin notebooks/tags", _config.Joplin.Enabled && !string.IsNullOrWhiteSpace(_config.Joplin.AuthToken), async () =>
             {
                 using var joplin = new JoplinClient(_config.Joplin);
                 _notebooks = await joplin.GetFoldersAsync();
                 _joplinTags = await joplin.GetTagsAsync();
-            }
-            catch (Exception ex) when (ex is JoplinApiException or HttpRequestException or TaskCanceledException)
-            {
-                _log.Warn($"Couldn't load Joplin notebooks/tags: {ex.Message}");
-                if (notifyOnError) Notify("Couldn't load Joplin notebooks/tags", ex.Message, NotifyKind.Error);
-            }
-        }
-
-        if (_config.GoogleCalendar.Enabled && !string.IsNullOrWhiteSpace(_config.GoogleCalendar.RefreshToken))
-        {
-            try
+            }),
+            LoadAsync("Google calendars", _config.GoogleCalendar.Enabled && !string.IsNullOrWhiteSpace(_config.GoogleCalendar.RefreshToken), async () =>
             {
                 using var google = new GoogleCalendarClient(_config.GoogleCalendar);
                 _calendars = await google.GetCalendarsAsync();
-            }
-            catch (Exception ex) when (ex is GoogleCalendarApiException or HttpRequestException or TaskCanceledException)
+            }),
+            // Unconditional — a local Ollama server has no credential to gate on, and skipping this
+            // when nothing's configured yet left the model list unable to populate on first setup.
+            LoadAsync("Ollama models", true, async () =>
             {
-                _log.Warn($"Couldn't load Google calendars: {ex.Message}");
-                if (notifyOnError) Notify("Couldn't load Google calendars", ex.Message, NotifyKind.Error);
-            }
-        }
-
-        // Unconditional like the other model lists below — a local Ollama server has no
-        // credential to gate on, and skipping this when nothing's configured yet is exactly
-        // what left the model list unable to ever populate on first-time setup.
-        try
-        {
-            using var ollama = new OllamaClient(_config.AiClassifier.OllamaBaseUrl, _config.AiClassifier.TimeoutSeconds);
-            _ollamaModels = await ollama.GetModelsAsync();
-        }
-        catch (Exception ex) when (ex is OllamaApiException or HttpRequestException or TaskCanceledException)
-        {
-            _log.Warn($"Couldn't load Ollama models: {ex.Message}");
-            if (notifyOnError) Notify("Couldn't load Ollama models", ex.Message, NotifyKind.Error);
-        }
-
-        if (!string.IsNullOrWhiteSpace(_config.AiClassifier.ApiKey))
-        {
-            try
-            {
-                _claudeModels = await _classifier.ListClaudeModelsAsync();
-            }
-            catch (Exception ex) when (ex is AnthropicException or HttpRequestException or TaskCanceledException)
-            {
-                _log.Warn($"Couldn't load Claude models: {ex.Message}");
-                if (notifyOnError) Notify("Couldn't load Claude models", ex.Message, NotifyKind.Error);
-            }
-        }
-
-        if (!string.IsNullOrWhiteSpace(_config.AiClassifier.GeminiApiKey))
-        {
-            try
-            {
-                _geminiModels = await _classifier.ListGeminiModelsAsync();
-            }
-            catch (Exception ex)
-            {
-                // Gemini's client throws a bare Exception on a non-2xx response (no dedicated
-                // exception type exists for it in this codebase, same as its other call sites).
-                _log.Warn($"Couldn't load Gemini models: {ex.Message}");
-                if (notifyOnError) Notify("Couldn't load Gemini models", ex.Message, NotifyKind.Error);
-            }
-        }
+                using var ollama = new OllamaClient(ai.OllamaBaseUrl, ai.TimeoutSeconds);
+                _ollamaModels = await ollama.GetModelsAsync();
+                _log.Info($"Ollama at {ai.OllamaBaseUrl} has {_ollamaModels.Count} model(s): {string.Join(", ", _ollamaModels.Select(x => x.Id))}");
+            }),
+            LoadAsync("Claude models", !string.IsNullOrWhiteSpace(ai.ApiKey), async () => _claudeModels = await _classifier.ListClaudeModelsAsync()),
+            LoadAsync("Gemini models", !string.IsNullOrWhiteSpace(ai.GeminiApiKey), async () => _geminiModels = await _classifier.ListGeminiModelsAsync()));
 
         RebuildMenu();
-    }
-
-    private async Task<IReadOnlyList<SpNamedItem>?> FetchAsync(
-        Func<SuperProductivityClient, Task<IReadOnlyList<SpNamedItem>>> call, string what, bool notifyOnError)
-    {
-        try
-        {
-            using var sp = new SuperProductivityClient(_config.SuperProductivity);
-            return await call(sp);
-        }
-        catch (Exception ex)
-        {
-            _log.Warn($"Couldn't load {what}: {ex.Message}");
-            if (notifyOnError) Notify($"Couldn't load {what}", ex.Message, NotifyKind.Error);
-            return null;
-        }
     }
 
     private void SetDefaultProject(string id, string label)

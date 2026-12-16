@@ -80,7 +80,7 @@ encrypted values can't be read and have to be re-entered.
 **AI classifier → Provider** picks the backend: Claude, Gemini, OpenAI, or a local Ollama server.
 Each has its own credential/model submenu; only the selected provider's needs to be filled in.
 Claude and Gemini's model pickers pull your account's real available models once a key is set
-(**Refresh projects, tags & notebooks** re-fetches them, alongside SP/Joplin/Calendar/Ollama —
+(**Refresh projects, tags, notebooks & AI models** re-fetches them, alongside SP/Joplin/Calendar/Ollama —
 a built-in shortlist shows until the first successful fetch). OpenAI's stays a fixed shortlist.
 Ollama needs no key — just a server URL and a model, picked from whatever's actually pulled on
 that host — but, unlike the three hosted providers, can't be forced to call the tool: an unsuited

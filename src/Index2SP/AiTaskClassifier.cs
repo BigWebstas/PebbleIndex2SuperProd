@@ -615,7 +615,7 @@ public sealed class AiTaskClassifier : IDisposable
     private async Task<IReadOnlyDictionary<string, JsonElement>?> ClassifyWithOllamaAsync(
         string prompt, List<FieldSpec> fields, CancellationToken ct)
     {
-        var baseUrl = string.IsNullOrWhiteSpace(_config.OllamaBaseUrl) ? "http://127.0.0.1:11434" : _config.OllamaBaseUrl.TrimEnd('/');
+        var baseUrl = OllamaClient.NormalizeUrl(_config.OllamaBaseUrl);
         var body = new
         {
             model = _config.OllamaModel,
