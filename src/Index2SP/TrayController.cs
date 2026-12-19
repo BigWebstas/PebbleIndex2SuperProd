@@ -111,6 +111,16 @@ public sealed class TrayController : IDisposable
         ("uk", "Ukrainian (Українська)"),
     ];
 
+    private static readonly (string Id, string Label)[] WhisperModels =
+    [
+        ("tiny.en", "tiny.en (~75 MB, fastest, English)"),
+        ("tiny", "tiny (~75 MB, fastest, Multilingual)"),
+        ("base.en", "base.en (~140 MB, recommended, English)"),
+        ("base", "base (~140 MB, standard, Multilingual)"),
+        ("small.en", "small.en (~460 MB, high accuracy, English)"),
+        ("small", "small (~460 MB, high accuracy, Multilingual)"),
+    ];
+
     private static readonly (string Id, string Label)[] AiModels =
     [
         ("claude-haiku-4-5", "Haiku (fast, cheap — default)"),
@@ -340,6 +350,119 @@ public sealed class TrayController : IDisposable
     /// <summary>One line per service — the reply to a spoken "status" webhook.</summary>
     private string BuildStatusReport() => string.Join("\n", BuildHealth().Select(s =>
         $"{s.Name}: {s.State switch { "ok" => "OK", "down" => "Unreachable", _ => "Not checked yet" }}"));
+
+    // ---- settings on the timeline page ---------------------------------
+
+    /// <summary>A setting the timeline page can change. <see cref="Set"/> goes through the same
+    /// method as the tray menu, so saving, health checks and the menu rebuild all happen the same way.</summary>
+    private sealed record TimelineSetting(SettingView View, Action<string> Set);
+
+    /// <summary>The tray settings that are safe to change from a browser: on/off switches and picks
+    /// from a list. Secrets, addresses and the timeline's own switch and password stay tray-only.</summary>
+    private List<TimelineSetting> TimelineSettings()
+    {
+        var ai = _config.AiClassifier;
+        var ha = _config.HomeAssistant;
+        var whisper = _config.WhisperAsr;
+        var sync = _config.SuperProductivity.SuperSync;
+        var isEmbedded = string.Equals(whisper.Mode, "embedded", StringComparison.OrdinalIgnoreCase);
+        const string refresh = "Run “Refresh projects, tags, notebooks & AI models” in the tray if the list is empty.";
+        IEnumerable<(string, string)> Sorted(IEnumerable<SpNamedItem> items) =>
+            items.OrderBy(x => x.Title, StringComparer.OrdinalIgnoreCase).Select(x => (x.Id, x.Title));
+        IEnumerable<(string, string)> Named(IReadOnlyList<SpNamedItem> fetched, (string Id, string Label)[] fallback) =>
+            fetched.Count > 0 ? fetched.Select(x => (x.Id, x.Title)) : fallback;
+
+        var list = new List<TimelineSetting>
+        {
+            Toggle("notifications", "General", "Desktop notifications", _config.Notifications,
+                () => { _config.Notifications = !_config.Notifications; SaveConfig($"Notifications {(_config.Notifications ? "enabled" : "disabled")}"); }),
+            Toggle("updates", "General", "Check for updates automatically", _config.CheckForUpdates, ToggleCheckForUpdates),
+
+            Choice("sp.project", "Super Productivity", "Default project", _config.SuperProductivity.ProjectId ?? "",
+                Sorted(_projects).Prepend(("", "Inbox")), SetDefaultProject, refresh),
+            Choice("sp.priority", "Super Productivity", "Default priority", _config.SuperProductivity.DefaultPriority.ToString(),
+                [("0", "None"), ("1", "Low"), ("2", "Medium"), ("3", "High")], (id, label) => SetDefaultPriority(int.Parse(id), label)),
+            Toggle("sp.supersync", "Super Productivity", "SuperSync fallback", sync.Enabled,
+                () => { sync.Enabled = !sync.Enabled; SaveConfig($"SuperSync fallback {(sync.Enabled ? "enabled" : "disabled")}"); }),
+
+            Toggle("ai.enabled", "AI classifier", "Enabled", ai.Enabled, ToggleAiEnabled),
+            Choice("ai.provider", "AI classifier", "Provider", ai.Provider, AiProviders, SetAiProvider),
+            Choice("ai.fallback", "AI classifier", "Fallback provider", ai.FallbackProvider ?? "",
+                AiProviders.Where(p => p.Id != ai.Provider).Prepend(("", "None")), SetAiFallbackProvider),
+            Choice("ai.claude", "AI classifier", "Claude model", ai.Model, Named(_claudeModels, AiModels), SetAiModel),
+            Choice("ai.gemini", "AI classifier", "Gemini model", ai.GeminiModel, Named(_geminiModels, GeminiModels), SetGeminiModel),
+            Choice("ai.openai", "AI classifier", "OpenAI model", ai.OpenAiModel, OpenAiModels, SetOpenAiModel),
+            Choice("ai.ollama", "AI classifier", "Ollama model", ai.OllamaModel ?? "", Sorted(_ollamaModels), SetOllamaModel, refresh),
+            Choice("ai.shopping", "AI classifier", "Shopping project", _config.SuperProductivity.ShoppingProjectId ?? "",
+                Sorted(_projects).Prepend(("", "No override")), SetShoppingProject, refresh),
+            Toggle("ai.requireTags", "AI classifier", "Require at least one tag", ai.RequireTags, ToggleRequireTags),
+            Toggle("ai.defaultTag", "AI classifier", "Always add default tag as well", ai.AlwaysAddDefaultTag, ToggleAlwaysAddDefaultTag),
+            Toggle("ai.exclusive", "AI classifier", "Route to one destination only", ai.ExclusiveRouting, ToggleExclusiveRouting),
+
+            Toggle("joplin.enabled", "Joplin", "Enabled", _config.Joplin.Enabled, ToggleJoplinEnabled),
+            Choice("joplin.notebook", "Joplin", "Default notebook", _config.Joplin.NotebookId ?? "",
+                Sorted(_notebooks).Prepend(("", "Joplin's last-selected notebook")), SetJoplinNotebook, refresh),
+
+            Toggle("calendar.enabled", "Google Calendar", "Enabled", _config.GoogleCalendar.Enabled, ToggleGoogleCalendarEnabled),
+            Choice("calendar.id", "Google Calendar", "Default calendar", _config.GoogleCalendar.CalendarId,
+                Sorted(_calendars), SetGoogleCalendarId, refresh),
+
+            Toggle("beeper.enabled", "Messaging", "Beeper messages", _config.Beeper.Enabled, ToggleBeeperEnabled),
+            Toggle("telegram.enabled", "Messaging", "Telegram bot", _config.Telegram.Enabled, ToggleTelegramEnabled),
+            Toggle("websearch.enabled", "Messaging", "Web search", _config.WebSearch.Enabled, ToggleWebSearchEnabled),
+            Toggle("receipt.enabled", "Messaging", "Webhook receipt", _config.WebhookReceipt.Enabled, ToggleWebhookReceiptEnabled),
+
+            Toggle("ha.enabled", "Home Assistant", "Enabled", ha.Enabled,
+                () => { ha.Enabled = !ha.Enabled; SaveConfig($"Home Assistant {(ha.Enabled ? "enabled" : "disabled")}"); }),
+            Toggle("ha.yell", "Home Assistant", "Yell", ha.YellEnabled,
+                () => { ha.YellEnabled = !ha.YellEnabled; SaveConfig($"Yell {(ha.YellEnabled ? "enabled" : "disabled")}"); }),
+            Toggle("sonarr.enabled", "Media", "Sonarr", _config.Sonarr.Enabled,
+                () => { _config.Sonarr.Enabled = !_config.Sonarr.Enabled; SaveConfig($"Sonarr {(_config.Sonarr.Enabled ? "enabled" : "disabled")}"); }),
+            Toggle("radarr.enabled", "Media", "Radarr", _config.Radarr.Enabled,
+                () => { _config.Radarr.Enabled = !_config.Radarr.Enabled; SaveConfig($"Radarr {(_config.Radarr.Enabled ? "enabled" : "disabled")}"); }),
+
+            Toggle("whisper.enabled", "Whisper transcription", "Enabled", whisper.Enabled, ToggleWhisperAsrEnabled),
+            Choice("whisper.mode", "Whisper transcription", "Mode", isEmbedded ? "embedded" : "remote",
+                [("embedded", "Embedded (built-in whisper.cpp)"), ("remote", "Remote webservice")], (id, _) => SetWhisperAsrMode(id)),
+        };
+        if (isEmbedded)
+            list.Add(Choice("whisper.model", "Whisper transcription", "Model", whisper.Model ?? "base.en", WhisperModels, (id, _) => SetWhisperAsrModel(id)));
+        list.Add(Choice("whisper.language", "Whisper transcription", "Language", whisper.Language ?? "",
+            WhisperAsrLanguages.Select(l => (l.Code, l.Name)).Prepend(("", "Auto-detect")), (id, _) => SetWhisperAsrLanguage(id)));
+        list.Add(Toggle("timers.enabled", "Timers", "Enabled", _config.Timers.Enabled,
+            () => { _config.Timers.Enabled = !_config.Timers.Enabled; SaveConfig($"Timers {(_config.Timers.Enabled ? "enabled" : "disabled")}"); }));
+        return list;
+    }
+
+    private static TimelineSetting Toggle(string key, string group, string label, bool on, Action flip) =>
+        new(new SettingView(key, group, label, "toggle", on ? "true" : "false"), value =>
+        {
+            if (!bool.TryParse(value, out var wanted)) throw new ArgumentException("Expected on or off.");
+            if (wanted != on) flip();
+        });
+
+    /// <summary>A pick from a list. A current value that isn't in the list (a custom model, a list
+    /// not fetched yet) is still offered, so the page shows what's really set.</summary>
+    private static TimelineSetting Choice(string key, string group, string label, string current,
+        IEnumerable<(string Id, string Label)> choices, Action<string, string> set, string? hint = null)
+    {
+        var options = choices.Select(c => new SettingOption(c.Id, c.Label)).ToList();
+        if (options.All(o => o.Value != current)) options.Insert(0, new SettingOption(current, current.Length == 0 ? "Not set" : current));
+        return new(new SettingView(key, group, label, "choice", current, options, hint), value =>
+        {
+            if (options.FirstOrDefault(o => o.Value == value) is not { } picked) throw new ArgumentException("That isn't one of the choices.");
+            if (picked.Value != current) set(picked.Value, picked.Label);
+        });
+    }
+
+    /// <summary>Applies a change from the timeline page; returns why it couldn't, or null.</summary>
+    private string? ChangeTimelineSetting(string key, string value)
+    {
+        if (TimelineSettings().FirstOrDefault(t => t.View.Key == key) is not { } setting) return "That setting can't be changed from here.";
+        try { setting.Set(value); }
+        catch (ArgumentException ex) { return ex.Message; }
+        return null;
+    }
 
     private static string FeatureTitle(string name, bool enabled) =>
         enabled ? $"🟢 {name}" : $"⚪ {name} (disabled)";
@@ -1234,17 +1357,7 @@ public sealed class TrayController : IDisposable
         var m = new NativeMenu();
         var current = _config.WhisperAsr.Model ?? "base.en";
 
-        var models = new (string Id, string Label)[]
-        {
-            ("tiny.en", "tiny.en (~75 MB, fastest, English)"),
-            ("tiny", "tiny (~75 MB, fastest, Multilingual)"),
-            ("base.en", "base.en (~140 MB, recommended, English)"),
-            ("base", "base (~140 MB, standard, Multilingual)"),
-            ("small.en", "small.en (~460 MB, high accuracy, English)"),
-            ("small", "small (~460 MB, high accuracy, Multilingual)"),
-        };
-
-        foreach (var (id, label) in models)
+        foreach (var (id, label) in WhisperModels)
         {
             var isChecked = string.Equals(id, current, StringComparison.OrdinalIgnoreCase);
             var item = new NativeMenuItem(label)
@@ -1428,6 +1541,8 @@ public sealed class TrayController : IDisposable
             _server.TaskQueued += OnTaskQueued;
             _server.TestEventReceived += OnTestEventReceived;
             _server.StatusReport = BuildStatusReport;
+            _server.Settings = () => Dispatcher.UIThread.InvokeAsync(() => (IReadOnlyList<SettingView>)TimelineSettings().Select(t => t.View).ToList()).GetTask();
+            _server.ChangeSetting = (key, value) => Dispatcher.UIThread.InvokeAsync(() => ChangeTimelineSetting(key, value)).GetTask();
             _server.Health = BuildHealth;
             _server.Timers = _timers;
             _server.Timeline = _timeline;

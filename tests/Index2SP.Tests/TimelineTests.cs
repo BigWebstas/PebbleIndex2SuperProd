@@ -173,6 +173,52 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Status_reply_lists_running_timers()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        timers.TryHandle("set a pasta timer for 20 minutes");
+        await using var site = await Site.StartAsync(_dir, true, Password, timers, c => c.Timers.Enabled = true);
+        await site.PostAsync("status");
+
+        var text = (await site.EntriesAsync())[0].GetProperty("actions")[0].GetProperty("text").GetString()!;
+        Assert.StartsWith("All good\nPasta timer: ", text);
+        Assert.EndsWith(" left", text);
+    }
+
+    [Fact]
+    public async Task Settings_are_changed_only_by_the_signed_in_page()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        Assert.Equal(HttpStatusCode.Conflict, (await site.ActAsync("""{"action":"setting","key":"timers.enabled","value":"true"}""")).StatusCode);
+
+        var on = false;
+        site.Server.Settings = () => Task.FromResult<IReadOnlyList<SettingView>>([new("timers.enabled", "Timers", "Enabled", "toggle", on ? "true" : "false")]);
+        site.Server.ChangeSetting = (key, value) =>
+        {
+            if (key != "timers.enabled") return Task.FromResult<string?>("That setting can't be changed from here.");
+            on = value == "true";
+            return Task.FromResult<string?>(null);
+        };
+        const string change = """{"action":"setting","key":"timers.enabled","value":"true"}""";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.ActAsync(change, password: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await site.ActAsync(change, fromPage: false)).StatusCode);
+        Assert.False(on);
+
+        var reply = await site.ActAsync(change);
+        Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+        Assert.True(on);
+        var setting = Assert.Single(JsonDocument.Parse(await reply.Content.ReadAsStringAsync()).RootElement.GetProperty("settings").EnumerateArray());
+        Assert.Equal("true", setting.GetProperty("value").GetString());
+
+        var listed = await (await site.GetAsync("/timeline/data?view=settings", Password)).Content.ReadAsStringAsync();
+        Assert.Equal("timers.enabled", JsonDocument.Parse(listed).RootElement.GetProperty("settings")[0].GetProperty("key").GetString());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.ActAsync("""{"action":"setting","key":"timeline.password","value":"x"}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await site.ActAsync("""{"action":"setting","key":"timers.enabled"}""")).StatusCode);
+    }
+
+    [Fact]
     public async Task Rejected_webhooks_say_why_without_storing_the_token()
     {
         await using var site = await Site.StartAsync(_dir, true, Password, configure: c => c.InboundAuthToken = "right");
@@ -249,6 +295,7 @@ public class TimelineTests : IDisposable
         }
 
         public TimelineStore Store => server.Timeline!;
+        public WebhookServer Server => server;
 
         public async Task<JsonElement> EntriesAsync()
         {

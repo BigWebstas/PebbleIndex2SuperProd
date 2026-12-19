@@ -128,7 +128,10 @@ Two setups need an extra step first:
   and rejected webhooks (with the reason, never the token), and shown at
   `http://127.0.0.1:8787/timeline`: searchable and filterable, with a flip clock at the
   top for each timer, buttons to set, pause and cancel timers (when **Timers** is on), and the
-  health of every enabled service in the footer. Sign in with any user name. To publish it with IIS, see
+  health of every enabled service in the footer. **Settings** changes the tray's switches and
+  pick-lists (default project and priority, AI provider and models, which integrations are on,
+  Whisper mode and language, timers…) and saves them straight away; passwords, keys and
+  addresses stay tray-only, as does turning the page itself off. Sign in with any user name. To publish it with IIS, see
   [`reverse-proxy/`](reverse-proxy/README.md#timeline-page). The history is plain text in
   `timeline.jsonl` beside `config.json`.
 - **Sonarr / Radarr** — paste each app's URL and API key (Settings → General) in the tray. "Add
@@ -141,7 +144,8 @@ Two setups need an extra step first:
   for X" still goes to the Web search chat instead.
 - **Status** — needs **Webhook receipt**. Say "status", "what's the status" or "service status"
   (six words or fewer) and the receipt lists every enabled service as OK / Unreachable
-  (`Webhook Received, Status` then one line per service). No task is created, and it works
+  (`Webhook Received, Status` then one line per service, then one per running timer, e.g.
+  `Pasta timer: 4 minutes left`, when **Timers** is on). No task is created, and it works
   without the AI classifier. Uses the tray's latest health check, so it's instant.
 - **Telegram** — message [@BotFather](https://t.me/BotFather) to create a bot and get a token,
   paste it into the tray. For each destination chat, message the bot from it once, then check

@@ -87,6 +87,30 @@ dialog h2{display:block;font-size:24px;line-height:32px;font-weight:400;letter-s
 #timer-error,#action-error{margin:16px 0 0;font-size:14px;line-height:20px;color:var(--error)}
 #action-error{margin:0 0 16px}
 .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}
+.bar-actions{display:flex;gap:8px}
+
+/* Settings dialog: groups of switches and drop-downs */
+#settings-dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 48px);padding:0;overflow:hidden}
+#settings-dialog[open]{display:flex;flex-direction:column}
+#settings-dialog>h2{padding:24px 24px 0}
+#settings-note{margin:0;padding:0 24px 8px;font-size:14px;line-height:20px;color:var(--on-surface-variant)}
+#settings-error{margin:0;padding:0 24px 8px;font-size:14px;line-height:20px;color:var(--error)}
+#settings-list{flex:1;overflow-y:auto;padding:0 24px}
+#settings-list h3{font-size:14px;line-height:20px;font-weight:500;letter-spacing:.1px;color:var(--primary);margin:16px 0 4px}
+.setting{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:56px;padding-block:8px;border-bottom:1px solid var(--outline-variant)}
+.setting:last-of-type{border-bottom:0}
+.setting>span{flex:1}
+.setting small{display:block;font-size:12px;line-height:16px;color:var(--on-surface-variant)}
+.setting select{flex:0 1 240px;height:40px;padding-inline:12px;border:1px solid var(--outline);border-radius:4px;background:var(--surface-container-high);color:var(--on-surface);font:inherit;font-size:14px}
+.setting select:focus{outline:2px solid var(--primary);outline-offset:-1px}
+.switch{appearance:none;flex:none;position:relative;width:52px;height:32px;margin:0;border:2px solid var(--outline);border-radius:16px;background:var(--surface-container-highest);cursor:pointer;
+  transition:background-color .2s var(--standard),border-color .2s var(--standard)}
+.switch::before{content:"";position:absolute;top:6px;left:6px;width:16px;height:16px;border-radius:50%;background:var(--outline);transition:all .2s var(--standard)}
+.switch:checked{background:var(--primary);border-color:var(--primary)}
+.switch:checked::before{left:22px;top:2px;width:24px;height:24px;background:var(--on-primary)}
+.switch:disabled,.setting select:disabled{opacity:.38;cursor:default}
+#settings-dialog .dialog-actions{margin:0;padding:16px 24px 24px}
+@media(max-width:600px){.setting{flex-wrap:wrap}.setting select{flex:1 1 100%}}
 
 /* Service health, pinned to the bottom */
 footer{position:sticky;bottom:0;background:var(--surface-container);font-size:14px;line-height:20px;letter-spacing:.25px}
@@ -163,7 +187,10 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 <header>
   <div class="bar">
     <h1>Index timeline</h1>
-    <button id="new-timer" class="button tonal" type="button" hidden>Set timer</button>
+    <div class="bar-actions">
+      <button id="open-settings" class="button" type="button">Settings</button>
+      <button id="new-timer" class="button tonal" type="button" hidden>Set timer</button>
+    </div>
   </div>
   <p id="action-error" role="alert" hidden></p>
   <section id="timers" aria-label="Timers" hidden></section>
@@ -203,6 +230,15 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
       <button id="timer-start" class="button filled" type="submit">Start</button>
     </div>
   </form>
+</dialog>
+<dialog id="settings-dialog" aria-labelledby="settings-heading">
+  <h2 id="settings-heading">Settings</h2>
+  <p id="settings-note">Changes are saved straight away, the same as in the tray menu. Passwords, keys and addresses can only be set from the tray.</p>
+  <p id="settings-error" role="alert" hidden></p>
+  <div id="settings-list"></div>
+  <div class="dialog-actions">
+    <button id="settings-close" class="button" type="button">Close</button>
+  </div>
 </dialog>
 <script nonce="{{nonce}}">
 {
@@ -364,12 +400,16 @@ function syncTimers(list) {
 setInterval(tick, 200);
 
 let timerChanges = 0;   // a poll that started before a button press would briefly undo it on screen
-async function send(body) {
-  timerChanges++;
+async function post(body) {
   const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Index2SP-Action': '1'}, body: JSON.stringify(body)})
     .catch(() => { throw new Error('Can’t reach Index2SP right now.'); });
   const reply = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(reply.error?.message || `That didn’t work (HTTP ${res.status}).`);
+  return reply;
+}
+async function send(body) {
+  timerChanges++;
+  const reply = await post(body);
   timerChanges++;
   syncTimers(reply.timers);
 }
@@ -411,6 +451,54 @@ $('timer-form').addEventListener('submit', async e => {
   } catch (e) { say('timer-error', e.message); }
   $('timer-start').disabled = false;
 });
+
+// ---- Settings: drawn from what the tray offers, each change saved as soon as it's made ----
+
+function drawSettings(list) {
+  const out = document.createDocumentFragment();
+  let group;
+  for (const s of list) {
+    if (s.group !== group) out.append(make('h3', '', group = s.group));
+    const row = make('label', 'setting'), name = make('span', '', s.label);
+    if (s.hint) name.append(make('small', '', s.hint));
+    let input;
+    if (s.kind === 'toggle') {
+      input = make('input', 'switch');
+      Object.assign(input, {type: 'checkbox', checked: s.value === 'true'});
+      input.setAttribute('role', 'switch');
+    } else {
+      input = make('select');
+      for (const o of s.options) input.append(new Option(o.label, o.value, false, o.value === s.value));
+    }
+    input.setAttribute('aria-label', `${s.group}: ${s.label}`);
+    input.addEventListener('change', () => changeSetting(s.key, s.kind === 'toggle' ? String(input.checked) : input.value));
+    row.append(name, input);
+    out.append(row);
+  }
+  if (!list.length) out.append(make('p', 'none', 'Settings can only be changed while the tray app is running.'));
+  $('settings-list').replaceChildren(out);
+}
+async function changeSetting(key, value) {
+  say('settings-error', '');
+  const inputs = $('settings-list').querySelectorAll('input,select');
+  inputs.forEach(i => i.disabled = true);
+  try { drawSettings((await post({action: 'setting', key, value})).settings); load('new'); }
+  catch (e) { say('settings-error', e.message); await loadSettings(); }
+  inputs.forEach(i => i.disabled = false);
+}
+async function loadSettings() {
+  try {
+    const res = await fetch(url + '?view=settings');
+    if (!res.ok) throw new Error();
+    drawSettings((await res.json()).settings);
+  } catch { say('settings-error', 'Can’t reach Index2SP right now.'); }
+}
+$('open-settings').addEventListener('click', () => {
+  say('settings-error', '');
+  $('settings-dialog').showModal();
+  loadSettings();
+});
+$('settings-close').addEventListener('click', () => $('settings-dialog').close());
 
 // ---- Health footer ----
 

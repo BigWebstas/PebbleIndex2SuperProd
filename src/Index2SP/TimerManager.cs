@@ -68,6 +68,17 @@ public sealed class TimerManager : IDisposable
         }
     }
 
+    /// <summary>"Pasta timer: 4 minutes left" for each timer, soonest first — added to a status reply.</summary>
+    public List<string> StatusLines()
+    {
+        lock (_gate)
+        {
+            var now = _now();
+            return _timers.OrderBy(t => t.Left(now)).Select(t =>
+                $"{Capitalize(t.Title)}: {TimerCommand.Describe(t.Left(now))} left{(t.PausedWith is null ? "" : ", paused")}").ToList();
+        }
+    }
+
     /// <summary>Starts a timer from the timeline page. Like <see cref="Control(string, TimerAction)"/> this is
     /// only logged, not announced: whoever pressed the button can see it worked.</summary>
     public bool Create(string? name, TimeSpan duration)

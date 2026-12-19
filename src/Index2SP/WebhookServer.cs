@@ -67,6 +67,13 @@ public sealed class WebhookServer : IAsyncDisposable
     /// <summary>Last known health of every enabled service, for the timeline page (set by the tray).</summary>
     public Func<IReadOnlyList<ServiceHealth>>? Health { get; set; }
 
+    /// <summary>The settings the timeline page can change (set by the tray, which owns the config).
+    /// Null hides them.</summary>
+    public Func<Task<IReadOnlyList<SettingView>>>? Settings { get; set; }
+
+    /// <summary>Changes one setting by key; returns why it couldn't, or null when it was changed.</summary>
+    public Func<string, string, Task<string?>>? ChangeSetting { get; set; }
+
     internal int QueuedTasks => _outbox.PendingCount;
 
     /// <summary>Spoken timers (owned by the tray, so they outlive a listener restart). Null disables them.</summary>
@@ -504,6 +511,8 @@ public sealed class WebhookServer : IAsyncDisposable
         {
             _log.Info($"Status request from {remote} — replying with service status, no task created");
             var report = statusReport();
+            if (_config.Timers.Enabled && Timers?.StatusLines() is { Count: > 0 } timerLines)
+                report = string.Join("\n", timerLines.Prepend(report));
             Note("status", report);
             await SendWebhookReceiptAsync($"Status\n{report}");
             return Results.Json(new { ok = true, data = new { status = true } });

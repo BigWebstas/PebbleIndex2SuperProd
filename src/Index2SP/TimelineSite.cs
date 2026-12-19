@@ -7,7 +7,7 @@ using Microsoft.AspNetCore.Http;
 namespace Index2SP;
 
 /// <summary>
-/// The password-protected timeline page at /timeline: history, service health and timer controls. Voice notes are private and a
+/// The password-protected timeline page at /timeline: history, service health, timer controls and settings. Voice notes are private and a
 /// reverse proxy makes every visitor look local, so nothing is served until a password is set.
 /// </summary>
 internal static class TimelineSite
@@ -35,9 +35,10 @@ internal static class TimelineSite
             return Results.Content(Page.Value.Replace("{{nonce}}", nonce), "text/html; charset=utf-8");
         }));
 
-        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit) =>
+        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit, string? view) =>
         {
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
+            if (view == "settings") return await SettingsAsync(server);
             var (entries, more) = server.Timeline is { } s
                 ? s.Query(q, kind, before, after, Math.Clamp(limit ?? 50, 1, MaxPageSize))
                 : (new List<TimelineEntry>(), false);
@@ -57,12 +58,21 @@ internal static class TimelineSite
             // The browser attaches the password to requests other sites make too, but those can't
             // add a custom header without a CORS preflight, which is never granted here.
             if (ctx.Request.Headers[ActionHeader].Count == 0) return Fail(StatusCodes.Status403Forbidden, "not from the timeline page");
-            if (!TimersOn(config, server)) return Fail(StatusCodes.Status409Conflict, "Timers are turned off in the tray.");
 
-            TimerRequest? request;
-            try { request = await ctx.Request.ReadFromJsonAsync<TimerRequest>(ctx.RequestAborted); }
+            ActionRequest? request;
+            try { request = await ctx.Request.ReadFromJsonAsync<ActionRequest>(ctx.RequestAborted); }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException) { request = null; }
 
+            if (request?.Action == "setting")
+            {
+                if (server.ChangeSetting is not { } change) return Fail(StatusCodes.Status409Conflict, "Settings can only be changed while the tray app is running.");
+                if (string.IsNullOrEmpty(request.Key) || request.Value is null) return Fail(StatusCodes.Status400BadRequest, "Which setting, and to what?");
+                log.Info($"Timeline: setting {request.Key} = {request.Value} from {ctx.Connection.RemoteIpAddress}");
+                if (await change(request.Key, request.Value) is { } why) return Fail(StatusCodes.Status400BadRequest, why);
+                return await SettingsAsync(server);
+            }
+
+            if (!TimersOn(config, server)) return Fail(StatusCodes.Status409Conflict, "Timers are turned off in the tray.");
             var timers = server.Timers!;
             switch (request?.Action)
             {
@@ -84,7 +94,10 @@ internal static class TimelineSite
 
     private const string ActionHeader = "X-Index2SP-Action";
 
-    private sealed record TimerRequest(string? Action, string? Id = null, string? Name = null, long Seconds = 0);
+    private sealed record ActionRequest(string? Action, string? Id = null, string? Name = null, long Seconds = 0, string? Key = null, string? Value = null);
+
+    private static async Task<IResult> SettingsAsync(WebhookServer server) =>
+        Results.Json(new { settings = server.Settings is { } list ? await list() : Array.Empty<SettingView>() });
 
     private static bool TimersOn(AppConfig config, WebhookServer server) => config.Timers.Enabled && server.Timers is not null;
 

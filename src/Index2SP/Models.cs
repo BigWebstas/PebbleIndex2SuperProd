@@ -94,6 +94,14 @@ public sealed class SpEnvelope
 /// <param name="Message">What the last check said: the error when down.</param>
 public sealed record ServiceHealth(string Name, string State, string? Message = null, DateTimeOffset? CheckedAt = null);
 
+/// <summary>One choice of a <see cref="SettingView"/>.</summary>
+public sealed record SettingOption(string Value, string Label);
+
+/// <summary>A setting as shown on the timeline page.</summary>
+/// <param name="Kind">"toggle" (Value is "true" or "false") or "choice" (Value is one of Options).</param>
+public sealed record SettingView(string Key, string Group, string Label, string Kind, string Value,
+    IReadOnlyList<SettingOption>? Options = null, string? Hint = null);
+
 /// <summary>An id/title pair from GET /projects or GET /tags.</summary>
 public sealed record SpNamedItem(string Id, string Title);
 
