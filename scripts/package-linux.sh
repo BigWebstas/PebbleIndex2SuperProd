@@ -30,6 +30,9 @@ pack() {
 
   [ -x "$out/Index2SP" ] || { echo "ERROR: $out/Index2SP missing"; exit 1; }
   chmod +x "$out/Index2SP"
+  # The whisper.cpp libraries come out of the NuGet package as 0744; other users loading them would get
+  # "Permission denied", so give every native library the usual 0755.
+  if [ -d "$out/runtimes" ]; then find "$out/runtimes" -type f -name '*.so*' -exec chmod 0755 {} +; fi
   cp "$root/README.md" "$out/"
   cp "$root/config.example.json" "$out/"
   cp "$root/packaging/linux/index2sp.desktop" "$out/"

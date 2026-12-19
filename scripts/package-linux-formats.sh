@@ -41,6 +41,9 @@ if [ ! -x "$publish_dir/Index2SP" ]; then
   fi
 fi
 chmod +x "$publish_dir/Index2SP"
+# The whisper.cpp libraries come out of the NuGet package as 0744; other users loading them would get
+# "Permission denied", so give every native library the usual 0755.
+if [ -d "$publish_dir/runtimes" ]; then find "$publish_dir/runtimes" -type f -name '*.so*' -exec chmod 0755 {} +; fi
 
 # ---- AppImage --------------------------------------------------------------
 build_appimage() {
