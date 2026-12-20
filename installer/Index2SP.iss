@@ -9,7 +9,7 @@
 #endif
 #define AppPublisher "Index2SP"
 #define AppExeName "Index2SP.exe"
-#define AppUrl "https://github.com/BigWebstas/Index2SP"
+#define AppUrl "https://github.com/BigWebstas/PebbleIndex2SuperProd"
 
 #ifndef PublishDir
   #ifdef FrameworkDependent
