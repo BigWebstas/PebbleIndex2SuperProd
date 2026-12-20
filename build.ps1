@@ -87,6 +87,9 @@ foreach ($variant in $targets) {
     $exe = Join-Path $publishDir 'Index2SP.exe'
     if (-not (Test-Path $exe)) { throw "publish did not produce $exe" }
 
+    # In the publish folder, so both the zip and the installer (which packs this folder) carry it.
+    Copy-Item (Join-Path $root 'LICENSE') $publishDir -Force
+
     $zip = Join-Path $distDir "Index2SP-portable$suffix-$Version.zip"
     if (Test-Path $zip) { Remove-Item -Force $zip }
     Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $zip

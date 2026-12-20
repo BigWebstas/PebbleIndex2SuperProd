@@ -25,6 +25,7 @@ publish_dir="$root/artifacts/publish/linux-self-contained"
 icon="$root/packaging/linux/index2sp.png"
 desktop="$root/packaging/linux/index2sp.desktop"
 appdata="$root/packaging/linux/index2sp.appdata.xml"
+license="$root/LICENSE"
 appimagetool="${APPIMAGETOOL:-appimagetool}"
 mkdir -p "$dist" "$work"
 
@@ -65,6 +66,7 @@ build_appimage() {
   sed "s|^Exec=.*|Exec=index2sp|" "$desktop" > "$appdir/$app_id.desktop"
   cp "$appdir/$app_id.desktop" "$appdir/usr/share/applications/"
   cp "$icon" "$appdir/usr/share/icons/hicolor/256x256/apps/index2sp.png"
+  install -Dm 0644 "$license" "$appdir/usr/share/licenses/index2sp/LICENSE"
   sed -e "s|@VERSION@|$version|" -e "s|@DATE@|$(date -u +%Y-%m-%d)|" "$appdata" > "$appdir/usr/share/metainfo/$app_id.appdata.xml"
   cat > "$appdir/AppRun" <<'RUNEOF'
 #!/usr/bin/env bash
@@ -95,6 +97,11 @@ build_fpm_package() {
   fi
   sed "s|^Exec=.*|Exec=index2sp|" "$desktop" > "$pkgroot/usr/share/applications/index2sp.desktop"
   install -m 0644 "$icon" "$pkgroot/usr/share/icons/hicolor/256x256/apps/index2sp.png"
+  # Each format's own place for it: Debian's copyright file, the FHS licence folder for RPM.
+  case "$format" in
+    deb) install -Dm 0644 "$license" "$pkgroot/usr/share/doc/index2sp/copyright" ;;
+    *)   install -Dm 0644 "$license" "$pkgroot/usr/share/licenses/index2sp/LICENSE" ;;
+  esac
 
   fpm -s dir -t "$format" -n index2sp -v "$version" \
     --license MIT \
@@ -133,6 +140,7 @@ package() {
   install -Dm755 "\$srcdir/Index2SP" "\$pkgdir/usr/bin/index2sp"
   install -Dm644 "\$srcdir/index2sp.desktop" "\$pkgdir/usr/share/applications/index2sp.desktop"
   install -Dm644 "\$srcdir/index2sp.png" "\$pkgdir/usr/share/icons/hicolor/256x256/apps/index2sp.png"
+  install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/index2sp/LICENSE"
 }
 EOF
   echo "    -> $dist/PKGBUILD"
