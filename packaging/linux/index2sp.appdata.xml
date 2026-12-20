@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata for software centres and AppImage catalogues. The packaging script
+     fills in @VERSION@ and @DATE@ and installs it as usr/share/metainfo/io.github.bigwebstas.index2sp.appdata.xml in the AppImage. -->
+<component type="desktop-application">
+  <id>io.github.bigwebstas.index2sp</id>
+  <name>Index2SP</name>
+  <summary>Turns Pebble Index voice notes into tasks, notes and actions</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.bigwebstas">
+    <name>BigWebstas</name>
+  </developer>
+  <description>
+    <p>
+      A tray app that receives voice notes from a Pebble Index 01 and turns them into
+      Super Productivity tasks. An optional AI classifier (Claude, Gemini, OpenAI or a local
+      Ollama model) can route each one further: notes to Joplin, dated items to Google Calendar,
+      messages through Beeper, shows and movies to Sonarr or Radarr, and smart-home commands
+      to Home Assistant.
+    </p>
+    <p>It also keeps spoken countdown timers and a password-protected timeline page of every note and what it led to.</p>
+  </description>
+  <launchable type="desktop-id">io.github.bigwebstas.index2sp.desktop</launchable>
+  <icon type="stock">index2sp</icon>
+  <url type="homepage">https://github.com/BigWebstas/PebbleIndex2SuperProd</url>
+  <url type="bugtracker">https://github.com/BigWebstas/PebbleIndex2SuperProd/issues</url>
+  <categories>
+    <category>Utility</category>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>index2sp</binary>
+  </provides>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

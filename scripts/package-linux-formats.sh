@@ -24,6 +24,7 @@ work="$root/artifacts/linux-formats"
 publish_dir="$root/artifacts/publish/linux-self-contained"
 icon="$root/packaging/linux/index2sp.png"
 desktop="$root/packaging/linux/index2sp.desktop"
+appdata="$root/packaging/linux/index2sp.appdata.xml"
 appimagetool="${APPIMAGETOOL:-appimagetool}"
 mkdir -p "$dist" "$work"
 
@@ -56,7 +57,15 @@ build_appimage() {
     cp -r "$publish_dir/runtimes" "$appdir/usr/bin/"
   fi
   cp "$icon" "$appdir/index2sp.png"
-  sed "s|^Exec=.*|Exec=index2sp|" "$desktop" > "$appdir/index2sp.desktop"
+  # appimagetool reads usr/share/metainfo/<desktop file name>.appdata.xml and validates the whole
+  # AppDir with appstreamcli when that's installed (a failure stops the build), so the desktop file
+  # is named after the AppStream ID and also sits where the validator looks for it.
+  local app_id="io.github.bigwebstas.index2sp"
+  mkdir -p "$appdir/usr/share/applications" "$appdir/usr/share/metainfo" "$appdir/usr/share/icons/hicolor/256x256/apps"
+  sed "s|^Exec=.*|Exec=index2sp|" "$desktop" > "$appdir/$app_id.desktop"
+  cp "$appdir/$app_id.desktop" "$appdir/usr/share/applications/"
+  cp "$icon" "$appdir/usr/share/icons/hicolor/256x256/apps/index2sp.png"
+  sed -e "s|@VERSION@|$version|" -e "s|@DATE@|$(date -u +%Y-%m-%d)|" "$appdata" > "$appdir/usr/share/metainfo/$app_id.appdata.xml"
   cat > "$appdir/AppRun" <<'RUNEOF'
 #!/usr/bin/env bash
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
