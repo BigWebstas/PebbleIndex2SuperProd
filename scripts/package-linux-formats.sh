@@ -132,12 +132,17 @@ arch=('x86_64')
 url="https://github.com/BigWebstas/PebbleIndex2SuperProd"
 license=('MIT')
 depends=()
-options=('!strip')
+options=('!strip' '!debug')
 source=("https://github.com/BigWebstas/PebbleIndex2SuperProd/releases/download/v${version}/Index2SP-linux-x64-${version}.tar.gz")
 sha256sums=('${sha}')
 
 package() {
-  install -Dm755 "\$srcdir/Index2SP" "\$pkgdir/usr/bin/index2sp"
+  # The program and its whisper.cpp libraries live together in /usr/lib (Arch keeps libraries out
+  # of /usr/bin); the app looks for runtimes/ beside its real path, so the symlink is enough.
+  install -Dm755 "\$srcdir/Index2SP" "\$pkgdir/usr/lib/index2sp/Index2SP"
+  if [ -d "\$srcdir/runtimes" ]; then cp -r "\$srcdir/runtimes" "\$pkgdir/usr/lib/index2sp/"; fi
+  install -d "\$pkgdir/usr/bin"
+  ln -s /usr/lib/index2sp/Index2SP "\$pkgdir/usr/bin/index2sp"
   install -Dm644 "\$srcdir/index2sp.desktop" "\$pkgdir/usr/share/applications/index2sp.desktop"
   install -Dm644 "\$srcdir/index2sp.png" "\$pkgdir/usr/share/icons/hicolor/256x256/apps/index2sp.png"
   install -Dm644 "\$srcdir/LICENSE" "\$pkgdir/usr/share/licenses/index2sp/LICENSE"
