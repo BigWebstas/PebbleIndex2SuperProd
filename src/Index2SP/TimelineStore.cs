@@ -83,6 +83,10 @@ public sealed class TimelineStore
     /// <summary>Goes up when an existing entry changes, so an open page knows to reload.</summary>
     public int Revision { get; private set; }
 
+    /// <summary>Raised when an entry is added or updated. Raised inside the store's lock, so handlers
+    /// must only signal and return.</summary>
+    public event Action? Changed;
+
     public TimelineStore(string stateDir, Logger log)
     {
         _path = Path.Combine(stateDir, "timeline.jsonl");
@@ -123,6 +127,7 @@ public sealed class TimelineStore
             {
                 _log.Warn($"Could not save timeline entry: {ex.Message}");
             }
+            Changed?.Invoke();
         }
     }
 
@@ -146,6 +151,7 @@ public sealed class TimelineStore
             entry.Rejected = _entries[at].Rejected + 1;
             _entries[at] = entry;
             Revision++;
+            Changed?.Invoke();
             // Saved at 2, 4, 8… so a flood costs a handful of writes; loading keeps the last line per id.
             if (!System.Numerics.BitOperations.IsPow2(entry.Rejected)) return;
             try { File.AppendAllText(_path, JsonSerializer.Serialize(entry, Json) + "\n"); }
@@ -174,6 +180,7 @@ public sealed class TimelineStore
                     State = error is null ? "ok" : "failed", Text = error is null ? title : $"{title} ({error})", Details = details,
                 });
                 Revision++;
+                Changed?.Invoke();
                 try { Rewrite(); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

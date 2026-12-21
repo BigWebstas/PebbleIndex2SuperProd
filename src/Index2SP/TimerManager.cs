@@ -46,6 +46,10 @@ public sealed class TimerManager : IDisposable
     private readonly List<Entry> _timers = new();
     private Timer? _ticker;
 
+    /// <summary>Raised whenever a timer is set, paused, resumed, stopped or finishes. Raised inside
+    /// the timer lock, so handlers must only signal and return.</summary>
+    public event Action? Changed;
+
     public TimerManager(string stateDir, Logger log, Func<string, Task> announce, Func<DateTimeOffset>? now = null)
     {
         _path = Path.Combine(stateDir, "timers.json");
@@ -277,6 +281,7 @@ public sealed class TimerManager : IDisposable
         {
             _log.Warn($"Could not save timers — they won't survive a restart: {ex.Message}");
         }
+        Changed?.Invoke();
     }
 
     public void Dispose() => _ticker?.Dispose();

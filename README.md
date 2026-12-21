@@ -134,6 +134,11 @@ Two setups need an extra step first:
   addresses stay tray-only, as does turning the page itself off. Sign in with any user name. To publish it with IIS, see
   [`reverse-proxy/`](reverse-proxy/README.md#timeline-page). The history is plain text in
   `timeline.jsonl` beside `config.json`.
+  For a live view elsewhere (a watch app, a script), connect a WebSocket to `/timeline/live`:
+  it sends `{"type":"snapshot", …}`, in the same shape as `/timeline/data` with the 10 newest
+  entries (`?limit=` up to 50), whenever a timer or the timeline changes and at least once a
+  minute. Send the password as a Basic `Authorization` header, or answer the `{"type":"auth"}`
+  greeting with `{"password":"…"}`; a browser always has to do the latter.
 - **Sonarr / Radarr** — paste each app's URL and API key (Settings → General) in the tray. "Add
   Severance to Sonarr" or "get me the movie Dune" adds the first match, monitored and searched,
   to the first root folder and quality profile (override both in `config.json`). A title already

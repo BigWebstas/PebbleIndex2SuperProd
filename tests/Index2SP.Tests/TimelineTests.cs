@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using Xunit;
@@ -264,7 +265,132 @@ public class TimelineTests : IDisposable
         Assert.False(File.Exists(Path.Combine(_dir, "timeline.jsonl")));
     }
 
-    private sealed class Site(WebhookServer server, HttpClient http) : IAsyncDisposable
+    [Fact]
+    public async Task Live_is_not_served_unless_the_page_is()
+    {
+        await using var site = await Site.StartAsync(_dir, false, Password);
+        using var ws = new ClientWebSocket();
+        ws.Options.CollectHttpResponseDetails = true;
+        await Assert.ThrowsAsync<WebSocketException>(() => ws.ConnectAsync(site.Live, CancellationToken.None));
+        Assert.Equal(HttpStatusCode.NotFound, ws.HttpStatusCode);
+    }
+
+    [Fact]
+    public async Task Live_rejects_a_wrong_header_password()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        using var ws = Live("wrong password!");
+        ws.Options.CollectHttpResponseDetails = true;
+        await Assert.ThrowsAsync<WebSocketException>(() => ws.ConnectAsync(site.Live, CancellationToken.None));
+        Assert.Equal(HttpStatusCode.Unauthorized, ws.HttpStatusCode);
+    }
+
+    [Fact]
+    public async Task Live_pushes_a_snapshot_whenever_a_timer_or_the_timeline_changes()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        await using var site = await Site.StartAsync(_dir, true, Password, timers, c => c.Timers.Enabled = true);
+        using var ws = Live(Password);
+        await ws.ConnectAsync(site.Live, CancellationToken.None);
+
+        var first = await ReceiveAsync(ws);
+        Assert.Equal("snapshot", first.GetProperty("type").GetString());
+        Assert.Empty(first.GetProperty("timers").EnumerateArray());
+        Assert.True(first.GetProperty("timersEnabled").GetBoolean());
+
+        timers.Create("pasta", TimeSpan.FromMinutes(20));
+        var timer = Assert.Single((await ReceiveAsync(ws)).GetProperty("timers").EnumerateArray());
+        Assert.Equal("Pasta timer", timer.GetProperty("title").GetString());
+        Assert.InRange(timer.GetProperty("leftMs").GetInt64(), 1_100_000, 1_200_000);
+
+        Assert.True(timers.Control(timer.GetProperty("id").GetString(), TimerAction.Pause));
+        Assert.True(Assert.Single((await ReceiveAsync(ws)).GetProperty("timers").EnumerateArray()).GetProperty("paused").GetBoolean());
+
+        site.Store.Add(Entry("buy milk"), 90);
+        var entry = Assert.Single((await ReceiveAsync(ws)).GetProperty("entries").EnumerateArray());
+        Assert.Equal("buy milk", entry.GetProperty("transcription").GetString());
+    }
+
+    [Fact]
+    public async Task Live_ignores_the_header_from_a_browser_and_asks_for_the_password()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        using var ws = Live(Password);
+        ws.Options.SetRequestHeader("Origin", "https://evil.example");
+        await ws.ConnectAsync(site.Live, CancellationToken.None);
+        Assert.Equal("auth", (await ReceiveAsync(ws)).GetProperty("type").GetString());
+
+        await SendAsync(ws, "{\"password\":\"" + Password + "\"}");
+        Assert.Equal("snapshot", (await ReceiveAsync(ws)).GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Live_closes_on_a_wrong_password_message()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        using var ws = Live(null);
+        await ws.ConnectAsync(site.Live, CancellationToken.None);
+        Assert.Equal("auth", (await ReceiveAsync(ws)).GetProperty("type").GetString());
+
+        await SendAsync(ws, "{\"password\":\"wrong password!\"}");
+        var buffer = new byte[256];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var result = await ws.ReceiveAsync(buffer, timeout.Token);
+        Assert.Equal(WebSocketMessageType.Close, result.MessageType);
+        Assert.Equal(WebSocketCloseStatus.PolicyViolation, ws.CloseStatus);
+    }
+
+    [Fact]
+    public async Task Live_closes_when_the_password_changes()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        using var ws = Live(Password);
+        await ws.ConnectAsync(site.Live, CancellationToken.None);
+        await ReceiveAsync(ws);
+
+        site.Config.Timeline.Password = "a different long password";
+        site.Store.Add(Entry("nudge"), 90);
+        var buffer = new byte[256];
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Assert.Equal(WebSocketMessageType.Close, (await ws.ReceiveAsync(buffer, timeout.Token)).MessageType);
+    }
+
+    [Theory]
+    [InlineData("{\"password\":\"hunter2\"}", "hunter2")]
+    [InlineData("{\"password\":2}", null)]
+    [InlineData("[\"hunter2\"]", null)]
+    [InlineData("not json", null)]
+    [InlineData("", null)]
+    public void Live_reads_the_password_message(string message, string? expected) =>
+        Assert.Equal(expected, TimelineLive.ReadPassword(message));
+
+    private static ClientWebSocket Live(string? password)
+    {
+        var ws = new ClientWebSocket();
+        if (password is not null)
+            ws.Options.SetRequestHeader("Authorization", "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("me:" + password)));
+        return ws;
+    }
+
+    private static async Task<JsonElement> ReceiveAsync(ClientWebSocket ws)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var message = new MemoryStream();
+        var buffer = new byte[8192];
+        WebSocketReceiveResult result;
+        do
+        {
+            result = await ws.ReceiveAsync(buffer, timeout.Token);
+            Assert.Equal(WebSocketMessageType.Text, result.MessageType);
+            message.Write(buffer, 0, result.Count);
+        } while (!result.EndOfMessage);
+        return JsonDocument.Parse(message.ToArray()).RootElement.Clone();
+    }
+
+    private static Task SendAsync(ClientWebSocket ws, string text) =>
+        ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, CancellationToken.None);
+
+    private sealed class Site(WebhookServer server, HttpClient http, AppConfig config) : IAsyncDisposable
     {
         public static async Task<Site> StartAsync(string dir, bool enabled, string password, TimerManager? timers = null, Action<AppConfig>? configure = null)
         {
@@ -282,7 +408,7 @@ public class TimelineTests : IDisposable
                 Timeline = new TimelineStore(dir, log), StatusReport = () => "All good", Timers = timers,
             };
             await server.StartAsync();
-            return new Site(server, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") });
+            return new Site(server, new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") }, config);
         }
 
         public Task<HttpResponseMessage> ActAsync(string json, string? password = Password, bool fromPage = true)
@@ -295,6 +421,8 @@ public class TimelineTests : IDisposable
         }
 
         public TimelineStore Store => server.Timeline!;
+        public AppConfig Config => config;
+        public Uri Live => new($"ws://{http.BaseAddress!.Authority}{TimelineLive.Path}");
         public WebhookServer Server => server;
 
         public async Task<JsonElement> EntriesAsync()

@@ -182,6 +182,8 @@ public sealed class WebhookServer : IAsyncDisposable
         builder.WebHost.UseUrls($"http://{_config.ListenAddress}:{_config.Port}");
 
         var app = builder.Build();
+        // Pings keep tunnels and phone networks from dropping an idle /timeline/live socket.
+        app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 
         app.MapGet("/health", () => Results.Json(new { ok = true, service = "index2sp", version = AppInfo.Version }));
         app.MapGet(_webhookPath, () => Results.Json(new { ok = true, service = "index2sp", version = AppInfo.Version }));
@@ -195,7 +197,11 @@ public sealed class WebhookServer : IAsyncDisposable
         app.MapPost(_webhookPath, (Delegate)HandleWebhookAsync);
 
         if (!string.Equals(_webhookPath, TimelineSite.Path, StringComparison.OrdinalIgnoreCase))
+        {
             TimelineSite.Map(app, _config, _log, this);
+            if (!string.Equals(_webhookPath, TimelineLive.Path, StringComparison.OrdinalIgnoreCase))
+                TimelineLive.Map(app, _config, _log, this);
+        }
 
         // Any other path -> 404 with a hint (helps while wiring up the tunnel).
         app.MapFallback(() => Results.Json(

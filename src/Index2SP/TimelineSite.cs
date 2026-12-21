@@ -42,13 +42,7 @@ internal static class TimelineSite
             var (entries, more) = server.Timeline is { } s
                 ? s.Query(q, kind, before, after, Math.Clamp(limit ?? 50, 1, MaxPageSize))
                 : (new List<TimelineEntry>(), false);
-            return Results.Json(new
-            {
-                entries, more, revision = server.Timeline?.Revision ?? 0,
-                timers = server.Timers?.Snapshot() ?? new(), timersEnabled = TimersOn(config, server),
-                health = server.Health?.Invoke() ?? Array.Empty<ServiceHealth>(),
-                queued = server.QueuedTasks, version = AppInfo.Version,
-            });
+            return Results.Json(State(config, server, entries, more));
         }));
 
         // Shares /data's address so existing reverse-proxy rules already let it through.
@@ -92,6 +86,16 @@ internal static class TimelineSite
         }));
     }
 
+    /// <summary>What /data returns and /live pushes: one shape, so a client can use either.</summary>
+    internal static TimelineState State(AppConfig config, WebhookServer server, List<TimelineEntry> entries, bool more) => new(
+        entries, more, server.Timeline?.Revision ?? 0,
+        server.Timers?.Snapshot() ?? new(), TimersOn(config, server),
+        server.Health?.Invoke() ?? Array.Empty<ServiceHealth>(),
+        server.QueuedTasks, AppInfo.Version);
+
+    internal sealed record TimelineState(List<TimelineEntry> Entries, bool More, int Revision, List<TimerStatus> Timers,
+        bool TimersEnabled, IReadOnlyList<ServiceHealth> Health, int Queued, string Version);
+
     private const string ActionHeader = "X-Index2SP-Action";
 
     private sealed record ActionRequest(string? Action, string? Id = null, string? Name = null, long Seconds = 0, string? Key = null, string? Value = null);
@@ -104,13 +108,19 @@ internal static class TimelineSite
     private static IResult Fail(int status, string message) =>
         Results.Json(new { ok = false, error = new { message } }, statusCode: status);
 
-    private static async Task<IResult?> DenyAsync(HttpContext ctx, AppConfig config, Logger log)
+    internal static void NoCacheHeaders(HttpContext ctx)
     {
         var headers = ctx.Response.Headers;
         headers.CacheControl = "no-store";
         headers.XContentTypeOptions = "nosniff";
         headers["Referrer-Policy"] = "no-referrer";
         headers["X-Robots-Tag"] = "noindex, nofollow";
+    }
+
+    private static async Task<IResult?> DenyAsync(HttpContext ctx, AppConfig config, Logger log)
+    {
+        NoCacheHeaders(ctx);
+        var headers = ctx.Response.Headers;
 
         if (!config.Timeline.IsServed)
             return Results.Json(new { ok = false, error = new { message = "not found" } }, statusCode: StatusCodes.Status404NotFound);
