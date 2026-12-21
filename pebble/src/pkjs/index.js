@@ -1,6 +1,6 @@
-// Phone side of the Index2SP watch app. Keeps a WebSocket to Index2SP's /timeline/live (falling
-// back to polling /timeline/data), packs each snapshot small enough for the watch, and carries
-// out the watch's pause / resume / cancel through POST /timeline/data.
+// Phone side of the Index2SP watch app. Keeps a WebSocket to the timeline's /live (falling back to
+// polling its /data), packs each snapshot small enough for the watch, and carries out the
+// watch's pause / resume / cancel through POST /data.
 // Plain ES5: PebbleKit JS runtimes differ between phone apps.
 
 var MAX_TIMERS = 8;
@@ -25,11 +25,37 @@ function loadSettings() {
   try { return JSON.parse(localStorage.getItem('settings')) || {}; } catch (e) { return {}; }
 }
 
-// Accepts the bare host, the page address or the data address.
-function baseUrl() {
-  var url = (settings.url || '').trim().replace(/\/+$/, '').replace(/\/timeline(\/.*)?$/i, '');
+// The address as entered, tidied: scheme added, trailing slash and /data or /live dropped.
+function enteredUrl() {
+  var url = (settings.url || '').trim().replace(/\/+$/, '').replace(/\/(data|live)$/i, '');
   if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
   return url;
+}
+
+// Where the timeline page actually is: the address itself when a proxy serves the page at its
+// root (an IIS site that forwards / to Index2SP's /timeline/), else that address + /timeline.
+// Found by asking each for /data, and remembered until the settings change.
+var pageUrl = settings.pageFor === enteredUrl() ? settings.page : null;
+
+function resolvePage(done) {
+  var url = enteredUrl();
+  var candidates = /\/timeline$/i.test(url) ? [url, url.replace(/\/timeline$/i, '')] : [url, url + '/timeline'];
+  var offline = false;
+  (function next(i) {
+    if (i >= candidates.length) return done(offline ? 'Offline' : 'Timeline not found');
+    request('GET', candidates[i] + '/data?limit=1', null, function (status, body) {
+      if (status === 401) return done('Wrong password');
+      if (status === 200 && /"entries"/.test(body)) {
+        pageUrl = candidates[i];
+        settings.page = pageUrl;
+        settings.pageFor = url;
+        localStorage.setItem('settings', JSON.stringify(settings));
+        return done(null);
+      }
+      if (status === 0) offline = true;
+      next(i + 1);
+    });
+  })(0);
 }
 
 function escapeHtml(s) {
@@ -71,6 +97,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
   var r;
   try { r = JSON.parse(decodeURIComponent(e.response)); } catch (x) { return; }
   settings = { url: String(r.url || '').trim(), password: r.password ? String(r.password) : settings.password };
+  pageUrl = null;
   localStorage.setItem('settings', JSON.stringify(settings));
   wsFailures = 0;
   retryDelay = 5000;
@@ -216,9 +243,10 @@ function base64Utf8(s) {
   return out;
 }
 
-function request(method, path, body, done) {
+// `url` is absolute, or a path under the timeline page such as /data.
+function request(method, url, body, done) {
   var xhr = new XMLHttpRequest();
-  xhr.open(method, baseUrl() + path, true);
+  xhr.open(method, /^https?:/i.test(url) ? url : pageUrl + url, true);
   xhr.setRequestHeader('Authorization', 'Basic ' + base64Utf8('pebble:' + settings.password));
   if (body) {
     xhr.setRequestHeader('Content-Type', 'application/json');
@@ -237,11 +265,12 @@ function errorFrom(status, body) {
 }
 
 function poll() {
-  request('GET', '/timeline/data?limit=' + MAX_ENTRIES, null, function (status, body) {
+  request('GET', '/data?limit=' + MAX_ENTRIES, null, function (status, body) {
     var s = null;
     if (status === 200) { try { s = JSON.parse(body); } catch (e) { } }
-    if (s) onSnapshot(s);
-    else update({ Status: clip(errorFrom(status, body), 40) });
+    if (s) return onSnapshot(s);
+    update({ Status: clip(errorFrom(status, body), 40) });
+    if (status === 404) { pageUrl = null; connect(); } // the proxy changed; look again
   });
 }
 
@@ -272,8 +301,16 @@ function connect() {
     try { old.close(); } catch (e) { }
   }
 
-  if (!baseUrl() || !settings.password) {
+  if (!enteredUrl() || !settings.password) {
     update({ Timers: '', Entries: '', Status: 'set up in phone app' });
+    return;
+  }
+  if (!pageUrl) {
+    resolvePage(function (error) {
+      if (!error) return connect();
+      update({ Status: error });
+      if (error !== 'Wrong password') scheduleRetry();
+    });
     return;
   }
   // Polling covers phone apps without WebSocket, and proxies that won't pass one through.
@@ -284,7 +321,7 @@ function connect() {
 
   var ws;
   try {
-    ws = new WebSocket(baseUrl().replace(/^http/i, 'ws') + '/timeline/live?limit=' + MAX_ENTRIES);
+    ws = new WebSocket(pageUrl.replace(/^http/i, 'ws') + '/live?limit=' + MAX_ENTRIES);
   } catch (e) {
     wsFailures++;
     scheduleRetry();
@@ -325,8 +362,8 @@ Pebble.addEventListener('ready', connect);
 
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload || {};
-  if (!p.Action || !baseUrl()) return;
-  request('POST', '/timeline/data', { action: p.Action, id: p.TimerId }, function (status, body) {
+  if (!p.Action || !pageUrl) return;
+  request('POST', '/data', { action: p.Action, id: p.TimerId }, function (status, body) {
     if (status !== 200) {
       resendLast(clip(errorFrom(status, body), 40));
       return;

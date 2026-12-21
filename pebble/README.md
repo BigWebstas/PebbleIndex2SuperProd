@@ -14,7 +14,8 @@ watch, so the phone only sends something when a timer or the timeline changes.
 
 1. Enable the **Timeline page** in the Index2SP tray and give it a password.
 2. Install the app, open its settings in the Pebble phone app, and enter the address you open the
-   timeline at (e.g. `https://index2sp.example.com`) and the password. The password is kept in
+   timeline at (e.g. `https://index2sp.example.com/timeline`, or the bare address of a site that
+   serves the page at its root) and the password. The app works out which it is. The password is kept in
    the phone app's storage for this app.
 
 ## Build
