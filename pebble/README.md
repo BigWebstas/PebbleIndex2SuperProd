@@ -5,8 +5,9 @@ A watch app that shows Index2SP's timers counting down and the latest timeline e
 Styled like the system apps (status bar, stock menu cells, action menu), in a light or dark
 theme picked on the settings page.
 
-- **Timers**: a ring empties as each one runs down. Select opens Pause / Resume and Cancel. A
-  double buzz when one finishes.
+- **Timers**: a ring empties as each one runs down. Select opens the timer as a flip clock (the
+  same cards as the Infusion Diary app), where Up or Down pauses and resumes and Select opens
+  Pause / Resume and Cancel. A double buzz when one finishes.
 - **Timeline**: the whole history, newest first, with a tick or a cross for how each went. Keep
   scrolling and older entries load a page at a time (the watch holds 300 at once, 40 on the
   original Pebble, and loads newer ones back in on the way up). Select opens the entry in full:

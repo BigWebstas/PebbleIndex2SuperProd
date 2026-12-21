@@ -61,9 +61,12 @@ typedef struct {
 
 typedef struct {
   GColor background, text, secondary, highlight, highlight_text, accent, failed;
+  GColor card, card_text;  // flip clock cards
 } Theme;
 
 typedef enum { RowEntry, RowNewer, RowOlder, RowEmpty } RowKind;
+
+static void flip_refresh(bool animate);
 
 static Window *s_window;
 static StatusBarLayer *s_status_bar;
@@ -105,11 +108,13 @@ static Theme theme_for(bool dark) {
     .background = GColorBlack, .text = GColorWhite, .secondary = GColorLightGray,
     .highlight = GColorCobaltBlue, .highlight_text = GColorWhite,
     .accent = GColorVividCerulean, .failed = GColorSunsetOrange,
+    .card = GColorDarkGray, .card_text = GColorWhite,
   };
   return (Theme) {
     .background = GColorWhite, .text = GColorBlack, .secondary = GColorDarkGray,
     .highlight = GColorCobaltBlue, .highlight_text = GColorWhite,
     .accent = GColorCobaltBlue, .failed = GColorDarkCandyAppleRed,
+    .card = GColorBlack, .card_text = GColorWhite,
   };
 #else
   GColor back = dark ? GColorBlack : GColorWhite;
@@ -117,6 +122,7 @@ static Theme theme_for(bool dark) {
   return (Theme) {
     .background = back, .text = fore, .secondary = fore,
     .highlight = fore, .highlight_text = back, .accent = fore, .failed = fore,
+    .card = fore, .card_text = back,
   };
 #endif
 }
@@ -319,6 +325,7 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
     }
   }
   if (s_menu) menu_layer_reload_data(s_menu);
+  flip_refresh(true);
   update_tick();
 }
 
@@ -591,6 +598,7 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
     // Already over: the phone just hasn't heard it's gone yet.
     for (int i = 0; i < s_timer_count; i++) s_timers[i].buzzed = s_timers[i].left <= 0;
     s_have_data = true;
+    flip_refresh(true);
   }
   if ((t = dict_find(iter, MESSAGE_KEY_Entries))) {
     Tuple *mode = dict_find(iter, MESSAGE_KEY_Mode);
@@ -623,18 +631,17 @@ static Timer *find_timer(const char *id) {
   return NULL;
 }
 
-static void action_performed(ActionMenu *menu, const ActionMenuItem *item, void *context) {
-  TimerAct act = (TimerAct)(uintptr_t)action_menu_item_get_action_data(item);
-  Timer *t = find_timer(s_action_timer_id);
+static void timer_act(const char *id, TimerAct act) {
+  Timer *t = find_timer(id);
   if (act == ActCancel) {
-    send_to_phone("cancel", s_action_timer_id, 0);
+    send_to_phone("cancel", id, 0);
     if (t) {
       int i = t - s_timers;
       for (; i < s_timer_count - 1; i++) s_timers[i] = s_timers[i + 1];
       s_timer_count--;
     }
   } else {
-    send_to_phone(act == ActPause ? "pause" : "resume", s_action_timer_id, 0);
+    send_to_phone(act == ActPause ? "pause" : "resume", id, 0);
     if (t) {
       // Show it straight away; the next update from the phone confirms or undoes it.
       t->left = timer_left(t);
@@ -643,7 +650,12 @@ static void action_performed(ActionMenu *menu, const ActionMenuItem *item, void 
     }
   }
   if (s_menu) menu_layer_reload_data(s_menu);
+  flip_refresh(false);
   update_tick();
+}
+
+static void action_performed(ActionMenu *menu, const ActionMenuItem *item, void *context) {
+  timer_act(s_action_timer_id, (TimerAct)(uintptr_t)action_menu_item_get_action_data(item));
 }
 
 static void action_menu_closed(ActionMenu *menu, const ActionMenuItem *performed, void *context) {
@@ -670,6 +682,277 @@ static void open_timer_actions(const Timer *t) {
     .did_close = action_menu_closed,
   };
   s_action_menu = action_menu_open(&config);
+}
+
+// ---- Timer flip clock (the same cards as the Infusion Diary app's timer) -----------------------
+// Each digit is a card of three layers: top half, bottom half and the flap that falls between
+// them. Layers clip their drawing, so each one draws the whole card and only its slice shows.
+
+#define FLIP_MAX_DIGITS 6  // HH MM SS; H MM SS under ten hours
+#define FLIP_MS 500
+
+typedef struct {
+  char old, cur;
+  Layer *top, *bot, *flap;
+  int16_t x, y, w, h;  // card position (window coordinates) and size
+} FlipDigit;
+
+typedef struct { FlipDigit *digit; int kind; } FlipPart;  // kind: 0 top, 1 bottom, 2 flap
+
+static Window *s_flip_window;
+static StatusBarLayer *s_flip_status_bar;
+static TextLayer *s_flip_title, *s_flip_state, *s_flip_hint;
+static Layer *s_flip_colons;
+static FlipDigit s_digits[FLIP_MAX_DIGITS];
+static int s_digit_count;
+static int s_flip_progress;
+static Animation *s_flip_anim;
+static char s_flip_timer_id[ID_LEN];
+static char s_flip_title_buf[TITLE_LEN];
+
+// Digits are drawn from seven bars (segments) so a half can be squashed towards the hinge in
+// the middle of the card as it falls, which a font can't do.
+//   bit: 0 a(top) 1 b(upper right) 2 c(lower right) 3 d(bottom) 4 e(lower left) 5 f(upper left) 6 g(middle)
+static const uint8_t SEGMENTS[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+
+// One half of a card; scale_num/scale_den squashes it towards the hinge.
+static void flip_draw_half(GContext *ctx, const FlipDigit *d, char c, bool top, int scale_num, int scale_den) {
+  int hinge = d->h / 2;
+  int t = d->w / 6 + 1;                        // stroke
+  int x0 = (d->w - (d->w * 2 / 3)) / 2, W = d->w * 2 / 3;
+  int H = d->h - 12, y0 = hinge - H / 2;       // glyph box
+  int ym = hinge - t / 2;                      // middle bar
+  GRect seg[7] = {
+    GRect(x0, y0, W, t),                       // a
+    GRect(x0 + W - t, y0, t, ym - y0 + t),     // b
+    GRect(x0 + W - t, ym, t, y0 + H - ym),     // c
+    GRect(x0, y0 + H - t, W, t),               // d
+    GRect(x0, ym, t, y0 + H - ym),             // e
+    GRect(x0, y0, t, ym - y0 + t),             // f
+    GRect(x0, ym, W, t),                       // g
+  };
+  int lo = top ? 0 : hinge, hi = top ? hinge : d->h;
+
+  graphics_context_set_fill_color(ctx, s_theme.card);
+  int ch = (hi - lo) * scale_num / scale_den;  // card face of this half, squashed like the glyph
+  if (ch > 0) graphics_fill_rect(ctx, GRect(0, top ? hinge - ch : hinge, d->w, ch), 3,
+                                 top ? GCornersTop : GCornersBottom);
+
+  graphics_context_set_fill_color(ctx, s_theme.card_text);
+  uint8_t bits = c >= '0' && c <= '9' ? SEGMENTS[c - '0'] : 0;
+  for (int i = 0; i < 7; i++) {
+    if (!(bits & (1 << i))) continue;
+    int ya = seg[i].origin.y, yb = ya + seg[i].size.h;  // clip to this half
+    if (ya < lo) ya = lo;
+    if (yb > hi) yb = hi;
+    if (yb <= ya) continue;
+    int da = (top ? hinge - ya : ya - hinge) * scale_num / scale_den;  // distances from the hinge, squashed
+    int db = (top ? hinge - yb : yb - hinge) * scale_num / scale_den;
+    int y1 = top ? hinge - da : hinge + da, y2 = top ? hinge - db : hinge + db;
+    if (y2 <= y1) y2 = y1 + 1;
+    graphics_fill_rect(ctx, GRect(seg[i].origin.x, y1, seg[i].size.w, y2 - y1), 0, GCornerNone);
+  }
+  graphics_context_set_stroke_color(ctx, s_theme.background);  // the split between the halves
+  graphics_draw_line(ctx, GPoint(0, top ? hinge - 1 : hinge), GPoint(d->w, top ? hinge - 1 : hinge));
+}
+
+static void flip_part_draw(Layer *layer, GContext *ctx) {
+  FlipPart *part = layer_get_data(layer);
+  FlipDigit *d = part->digit;
+  bool flipping = d->old != d->cur;
+  int mid = ANIMATION_NORMALIZED_MAX / 2, p = s_flip_progress;
+  switch (part->kind) {
+    case 0: flip_draw_half(ctx, d, d->cur, true, 1, 1); break;                       // new top, revealed as the flap falls
+    case 1: flip_draw_half(ctx, d, flipping ? d->old : d->cur, false, 1, 1); break;  // old bottom until covered
+    case 2:
+      if (!flipping) return;
+      if (p < mid) flip_draw_half(ctx, d, d->old, true, mid - p, mid);               // old top folds down
+      else flip_draw_half(ctx, d, d->cur, false, p - mid, mid);                      // new bottom unfolds
+      break;
+  }
+}
+
+static void flip_anim_update(Animation *a, const AnimationProgress p) {
+  s_flip_progress = p;
+  for (int i = 0; i < s_digit_count; i++)
+    if (s_digits[i].old != s_digits[i].cur) layer_mark_dirty(s_digits[i].flap);
+}
+
+static void flip_anim_stopped(Animation *a, bool finished, void *ctx) {
+  s_flip_anim = NULL;
+  for (int i = 0; i < s_digit_count; i++) {
+    s_digits[i].old = s_digits[i].cur;
+    layer_mark_dirty(s_digits[i].flap);
+    layer_mark_dirty(s_digits[i].bot);
+  }
+}
+
+static const AnimationImplementation FLIP_ANIM = { .update = flip_anim_update };
+
+// Shows `left` seconds on the cards; digits that changed flip.
+static void flip_show(int32_t left, bool animate) {
+  char s[FLIP_MAX_DIGITS];
+  int32_t h = left / 3600;
+  int n = 0;
+  if (s_digit_count == 6) s[n++] = '0' + (h / 10) % 10;
+  s[n++] = '0' + h % 10;
+  s[n++] = '0' + (left / 60 % 60) / 10;
+  s[n++] = '0' + (left / 60 % 60) % 10;
+  s[n++] = '0' + (left % 60) / 10;
+  s[n++] = '0' + (left % 60) % 10;
+  if (s_flip_anim) animation_unschedule(s_flip_anim);  // finishes the previous flip
+  bool changed = false;
+  for (int i = 0; i < s_digit_count; i++) {
+    FlipDigit *d = &s_digits[i];
+    if (s[i] == d->cur) continue;
+    d->old = animate ? d->cur : s[i];
+    d->cur = s[i];
+    changed = changed || animate;
+    layer_mark_dirty(d->top);
+    layer_mark_dirty(d->bot);
+  }
+  if (!changed) return;
+  s_flip_progress = 0;
+  s_flip_anim = animation_create();
+  animation_set_duration(s_flip_anim, FLIP_MS);
+  animation_set_curve(s_flip_anim, AnimationCurveLinear);
+  animation_set_implementation(s_flip_anim, &FLIP_ANIM);
+  animation_set_handlers(s_flip_anim, (AnimationHandlers) { .stopped = flip_anim_stopped }, NULL);
+  animation_schedule(s_flip_anim);
+}
+
+static void flip_colons_draw(Layer *layer, GContext *ctx) {
+  graphics_context_set_fill_color(ctx, s_theme.secondary);
+  int first = s_digit_count == 6 ? 1 : 0;  // colons follow the hours and the minutes
+  int after[2] = { first, first + 2 };
+  for (int i = 0; i < 2; i++) {
+    const FlipDigit *d = &s_digits[after[i]];
+    int cx = d->x + d->w + 4, cy = d->y + d->h / 2;
+    graphics_fill_rect(ctx, GRect(cx - 1, cy - 8, 3, 3), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(cx - 1, cy + 5, 3, 3), 0, GCornerNone);
+  }
+}
+
+static void flip_build(Layer *root, GRect b, int pad, int y) {
+  int gap = 2, colon = 8;
+  int w = (b.size.w - 2 * pad - 2 * colon - (s_digit_count + 1) * gap) / s_digit_count;
+  w = w > 28 ? 28 : w;
+  int h = w * 2;
+  int total = s_digit_count * w + 2 * colon + (s_digit_count + 1) * gap;
+  int x = (b.size.w - total) / 2;
+  int first = s_digit_count == 6 ? 1 : 0;
+  for (int i = 0; i < s_digit_count; i++) {
+    FlipDigit *d = &s_digits[i];
+    *d = (FlipDigit) { .x = x, .y = y, .w = w, .h = h, .old = '0', .cur = '0' };
+    d->top = layer_create_with_data(GRect(x, y, w, h), sizeof(FlipPart));
+    d->bot = layer_create_with_data(GRect(x, y, w, h), sizeof(FlipPart));
+    d->flap = layer_create_with_data(GRect(x, y, w, h), sizeof(FlipPart));
+    Layer *parts[3] = { d->top, d->bot, d->flap };
+    for (int k = 0; k < 3; k++) {
+      *(FlipPart *)layer_get_data(parts[k]) = (FlipPart) { .digit = d, .kind = k };
+      layer_set_update_proc(parts[k], flip_part_draw);
+      layer_add_child(root, parts[k]);
+    }
+    x += w + gap + ((i == first || i == first + 2) ? colon + gap : 0);
+  }
+  s_flip_colons = layer_create(b);
+  layer_set_update_proc(s_flip_colons, flip_colons_draw);
+  layer_add_child(root, s_flip_colons);
+}
+
+static TextLayer *flip_text(Layer *root, GRect frame, const char *font) {
+  TextLayer *layer = text_layer_create(frame);
+  text_layer_set_font(layer, fonts_get_system_font(font));
+  text_layer_set_background_color(layer, GColorClear);
+  text_layer_set_text_alignment(layer, GTextAlignmentCenter);
+  text_layer_set_overflow_mode(layer, GTextOverflowModeTrailingEllipsis);
+  layer_add_child(root, text_layer_get_layer(layer));
+  return layer;
+}
+
+// Brings the clock up to date with its timer, or closes it once the timer is gone.
+static void flip_refresh(bool animate) {
+  if (!s_flip_window) return;
+  Timer *t = find_timer(s_flip_timer_id);
+  if (!t) {
+    window_stack_remove(s_flip_window, true);
+    return;
+  }
+  flip_show(timer_left(t), animate);
+  bool done = timer_done(t);
+  text_layer_set_text(s_flip_state, done ? "Done" : t->paused ? "Paused" : "Running");
+  text_layer_set_text_color(s_flip_state, done ? s_theme.failed : t->paused ? s_theme.secondary : s_theme.accent);
+  text_layer_set_text(s_flip_hint, done ? "Select: more" : t->paused ? "Up/Down: resume\nSelect: more" : "Up/Down: pause\nSelect: more");
+}
+
+static void flip_toggle(ClickRecognizerRef r, void *ctx) {
+  Timer *t = find_timer(s_flip_timer_id);
+  if (!t || timer_done(t)) return;
+  timer_act(t->id, t->paused ? ActResume : ActPause);
+}
+
+static void flip_more(ClickRecognizerRef r, void *ctx) {
+  Timer *t = find_timer(s_flip_timer_id);
+  if (t && !timer_done(t)) open_timer_actions(t);
+}
+
+static void flip_clicks(void *ctx) {
+  window_single_click_subscribe(BUTTON_ID_UP, flip_toggle);
+  window_single_click_subscribe(BUTTON_ID_DOWN, flip_toggle);
+  window_single_click_subscribe(BUTTON_ID_SELECT, flip_more);
+}
+
+static void flip_load(Window *window) {
+  Layer *root = window_get_root_layer(window);
+  GRect b = layer_get_bounds(root);
+  window_set_background_color(window, s_theme.background);
+  s_flip_status_bar = status_bar_layer_create();
+  style_status_bar(s_flip_status_bar);
+  layer_add_child(root, status_bar_layer_get_layer(s_flip_status_bar));
+
+  int pad = PBL_IF_ROUND_ELSE(20, 4);
+  Timer *t = find_timer(s_flip_timer_id);
+  s_digit_count = t && (t->duration >= 36000 || timer_left(t) >= 36000) ? 6 : 5;
+  int card_h = (b.size.w - 2 * pad) / s_digit_count;  // about the card width; cards are twice as tall
+  card_h = (card_h > 28 ? 28 : card_h) * 2;
+  int y = STATUS_BAR_LAYER_HEIGHT + (b.size.h - STATUS_BAR_LAYER_HEIGHT - card_h) / 2 - 4;
+
+  s_flip_title = flip_text(root, GRect(pad, y - 34, b.size.w - 2 * pad, 30), FONT_KEY_GOTHIC_24_BOLD);
+  text_layer_set_text_color(s_flip_title, s_theme.text);
+  text_layer_set_text(s_flip_title, s_flip_title_buf);
+  flip_build(root, b, pad, y);
+  s_flip_state = flip_text(root, GRect(pad, y + card_h + 2, b.size.w - 2 * pad, 26), FONT_KEY_GOTHIC_18_BOLD);
+  s_flip_hint = flip_text(root, GRect(pad, y + card_h + 24, b.size.w - 2 * pad, 40), FONT_KEY_GOTHIC_14);
+  text_layer_set_text_color(s_flip_hint, s_theme.secondary);
+  if (t) flip_show(timer_left(t), false);
+  flip_refresh(false);
+}
+
+static void flip_unload(Window *window) {
+  if (s_flip_anim) animation_unschedule(s_flip_anim);
+  for (int i = 0; i < s_digit_count; i++) {
+    layer_destroy(s_digits[i].top);
+    layer_destroy(s_digits[i].bot);
+    layer_destroy(s_digits[i].flap);
+  }
+  layer_destroy(s_flip_colons);
+  text_layer_destroy(s_flip_title);
+  text_layer_destroy(s_flip_state);
+  text_layer_destroy(s_flip_hint);
+  status_bar_layer_destroy(s_flip_status_bar);
+  window_destroy(window);
+  s_flip_window = NULL;
+}
+
+static void open_flip_clock(const Timer *t) {
+  strncpy(s_flip_timer_id, t->id, ID_LEN - 1);
+  s_flip_timer_id[ID_LEN - 1] = '\0';
+  strncpy(s_flip_title_buf, t->title, TITLE_LEN - 1);
+  s_flip_title_buf[TITLE_LEN - 1] = '\0';
+  s_flip_window = window_create();
+  window_set_click_config_provider(s_flip_window, flip_clicks);
+  window_set_window_handlers(s_flip_window, (WindowHandlers) { .load = flip_load, .unload = flip_unload });
+  window_stack_push(s_flip_window, true);
 }
 
 // ---- Main menu -------------------------------------------------------------------------------
@@ -806,11 +1089,11 @@ static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, vo
   }
 }
 
-// Select opens a timer's actions, or an entry.
+// Select opens a timer's flip clock, or an entry.
 static void menu_select(MenuLayer *menu, MenuIndex *index, void *data) {
   if (index->section == 0) {
-    if (index->row >= s_timer_count || timer_done(&s_timers[index->row])) return;
-    open_timer_actions(&s_timers[index->row]);
+    if (index->row >= s_timer_count) return;
+    open_flip_clock(&s_timers[index->row]);
     return;
   }
   int i = 0;
