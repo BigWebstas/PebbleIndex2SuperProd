@@ -1,4 +1,3 @@
-using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Builder;
@@ -1020,13 +1019,17 @@ public sealed class WebhookServer : IAsyncDisposable
     /// Best-effort receipt — "Webhook Received, Note Created" and so on. Only sent once the named
     /// destination (task, note, event, message, web search) actually succeeded, so it doubles as
     /// a delivery confirmation; a task queued for retry or rejected sends nothing.
+    /// Sent in the background with about a minute of retries, so a Telegram hiccup neither loses
+    /// the receipt nor holds up the reply to the watch.
     /// </summary>
-    private async Task SendWebhookReceiptAsync(string captureKind)
+    private Task SendWebhookReceiptAsync(string captureKind)
     {
         var cfg = _config.WebhookReceipt;
-        if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.ChatId)) return;
+        if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.ChatId)) return Task.CompletedTask;
 
-        await SendTelegramMessageAsync(cfg.ChatId, $"Webhook Received, {captureKind}");
+        var chatId = cfg.ChatId;
+        _ = Task.Run(() => SendTelegramMessageAsync(chatId, $"Webhook Received, {captureKind}", TelegramClient.BackgroundRetries));
+        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -1063,24 +1066,28 @@ public sealed class WebhookServer : IAsyncDisposable
     /// whatever chats already exist actually matters. Also reports a Beeper recipient that has no
     /// chat, to the webhook receipt chat.
     /// </summary>
-    private async Task<bool> SendTelegramMessageAsync(string chatId, string text)
+    /// <param name="retries">Waits between attempts; a caller waiting on the result keeps these short.</param>
+    private async Task<bool> SendTelegramMessageAsync(string chatId, string text, IReadOnlyList<TimeSpan>? retries = null)
     {
         var cfg = _config.Telegram;
         if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.BotToken) || string.IsNullOrWhiteSpace(chatId)) return false;
 
         try
         {
-            using var telegram = new TelegramClient(cfg);
-            await telegram.SendMessageAsync(chatId, text, CancellationToken.None);
+            using var telegram = TelegramFactory(cfg);
+            await telegram.SendMessageWithRetriesAsync(chatId, text, retries ?? TelegramClient.QuickRetries, _log, CancellationToken.None);
             _log.Info($"Sent Telegram message: \"{text}\"");
             return true;
         }
         catch (Exception ex) when (ex is TelegramApiException or HttpRequestException or TaskCanceledException)
         {
-            _log.Warn($"Could not send Telegram message: {ex.Message}");
+            _log.Warn($"Could not send Telegram message, gave up: {ex.Message}");
             return false;
         }
     }
+
+    /// <summary>Tests swap in a client that talks to a fake server and skips the waits.</summary>
+    internal Func<AppConfig.TelegramConfig, TelegramClient> TelegramFactory { get; set; } = c => new TelegramClient(c);
 
     /// <summary>
     /// Best-effort chat message via Beeper Desktop, to whichever network (Telegram, WhatsApp,

@@ -29,11 +29,11 @@ public static class TimerAnnouncer
         try
         {
             using var telegram = new TelegramClient(config.Telegram);
-            await telegram.SendMessageAsync(chatId, $"⏲ {message}");
+            await telegram.SendMessageWithRetriesAsync(chatId, $"⏲ {message}", TelegramClient.BackgroundRetries, log);
         }
         catch (Exception ex)
         {
-            log.Warn($"Could not send timer message to Telegram: {ex.Message}");
+            log.Warn($"Could not send timer message to Telegram, gave up: {ex.Message}");
         }
     }
 }

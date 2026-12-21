@@ -186,7 +186,9 @@ the chat ID set in **Web search → Set Telegram chat ID…**. Needs Telegram en
 Created", "Webhook Received, Task Created", etc. — to the chat ID set in **Webhook receipt →
 Set Telegram chat ID…**. It's a receipt, not a delivery confirmation: it fires as soon as
 Index2SP knows what the AI decided, whether or not the underlying task or destination actually
-succeeds. Needs Telegram enabled.
+succeeds. Needs Telegram enabled. Receipts and timer messages go out in the background and are
+retried for about a minute (2, 5, 15 and 30 s apart, or as long as Telegram asks when it
+rate-limits) if Telegram can't be reached or errors; a bad token or chat ID isn't retried.
 
 **Telegram** only holds the bot connection — web search and webhook receipt each pick their own
 destination chat ID, so the two can go to different chats (or the same one). Unlike Beeper,
