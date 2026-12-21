@@ -70,7 +70,7 @@ function configPage() {
     '<title>Index2SP</title><style>' +
     'body{font-family:sans-serif;margin:0;padding:20px;background:#f4f4f6;color:#222}' +
     'label{display:block;margin:18px 0 6px;font-weight:bold}' +
-    'input{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:6px}' +
+    'input,select{width:100%;box-sizing:border-box;padding:10px;font-size:16px;border:1px solid #bbb;border-radius:6px;background:#fff}' +
     'p{font-size:14px;color:#555}button{margin-top:24px;width:100%;padding:12px;font-size:17px;border:0;' +
     'border-radius:6px;background:#0055aa;color:#fff}</style></head><body>' +
     '<h2>Index2SP</h2>' +
@@ -82,9 +82,13 @@ function configPage() {
     '<label for="password">Timeline password</label>' +
     '<input id="password" type="password" placeholder="' +
     (settings.password ? 'Unchanged' : '12 characters or more') + '">' +
+    '<label for="theme">Theme</label>' +
+    '<select id="theme"><option value="0"' + (settings.theme === 1 ? '' : ' selected') + '>Light</option>' +
+    '<option value="1"' + (settings.theme === 1 ? ' selected' : '') + '>Dark</option></select>' +
     '<button id="save">Save</button>' +
     '<script>document.getElementById("save").onclick=function(){' +
-    'var r={url:document.getElementById("url").value,password:document.getElementById("password").value};' +
+    'var r={url:document.getElementById("url").value,password:document.getElementById("password").value,' +
+    'theme:Number(document.getElementById("theme").value)};' +
     'location.href="pebblejs://close#"+encodeURIComponent(JSON.stringify(r));};</script>' +
     '</body></html>';
 }
@@ -97,7 +101,14 @@ Pebble.addEventListener('webviewclosed', function (e) {
   if (!e || !e.response) return;
   var r;
   try { r = JSON.parse(decodeURIComponent(e.response)); } catch (x) { return; }
-  settings = { url: String(r.url || '').trim(), password: r.password ? String(r.password) : settings.password };
+  var sameServer = String(r.url || '').trim() === settings.url && !r.password;
+  settings = {
+    url: String(r.url || '').trim(), password: r.password ? String(r.password) : settings.password,
+    theme: r.theme === 1 ? 1 : 0,
+    page: sameServer ? settings.page : undefined, pageFor: sameServer ? settings.pageFor : undefined,
+  };
+  update({ Theme: settings.theme });
+  if (sameServer) { localStorage.setItem('settings', JSON.stringify(settings)); return; }
   pageUrl = null;
   localStorage.setItem('settings', JSON.stringify(settings));
   wsFailures = 0;
@@ -364,7 +375,10 @@ function connect() {
 
 // ---- Watch events -----------------------------------------------------------------------------
 
-Pebble.addEventListener('ready', connect);
+Pebble.addEventListener('ready', function () {
+  update({ Theme: settings.theme === 1 ? 1 : 0 });
+  connect();
+});
 
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload || {};

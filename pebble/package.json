@@ -29,7 +29,8 @@
       "Entries",
       "Status",
       "Action",
-      "TimerId"
+      "TimerId",
+      "Theme"
     ],
     "resources": {
       "media": []
