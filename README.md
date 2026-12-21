@@ -134,7 +134,8 @@ Two setups need an extra step first:
   addresses stay tray-only, as does turning the page itself off. Sign in with any user name. To publish it with IIS, see
   [`reverse-proxy/`](reverse-proxy/README.md#timeline-page). The history is plain text in
   `timeline.jsonl` beside `config.json`.
-  For a live view elsewhere (a watch app, a script), connect a WebSocket to `/timeline/live`:
+  For a live view elsewhere (a watch app, a script), open the page's own address as a WebSocket
+  (`/timeline/live` works too):
   it sends `{"type":"snapshot", …}`, in the same shape as `/timeline/data` with the 10 newest
   entries (`?limit=` up to 50), whenever a timer or the timeline changes and at least once a
   minute. Send the password as a Basic `Authorization` header, or answer the `{"type":"auth"}`

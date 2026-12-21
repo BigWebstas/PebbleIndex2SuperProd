@@ -312,6 +312,20 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task The_page_address_is_also_the_live_feed()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        using var ws = new ClientWebSocket();
+        await ws.ConnectAsync(new Uri($"ws://{site.Live.Authority}/timeline"), CancellationToken.None);
+        Assert.Equal("auth", (await ReceiveAsync(ws)).GetProperty("type").GetString());
+        await SendAsync(ws, "{\"password\":\"" + Password + "\"}");
+        Assert.Equal("snapshot", (await ReceiveAsync(ws)).GetProperty("type").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await site.GetAsync("/timeline", Password)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.GetAsync("/timeline", null)).StatusCode);
+    }
+
+    [Fact]
     public async Task Live_ignores_the_header_from_a_browser_and_asks_for_the_password()
     {
         await using var site = await Site.StartAsync(_dir, true, Password);

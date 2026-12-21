@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Http;
 namespace Index2SP;
 
 /// <summary>
-/// /timeline/live: a WebSocket that pushes the same state /timeline/data returns, as
+/// /timeline (or its alias /timeline/live) opened as a WebSocket: a feed that pushes the same state /timeline/data returns, as
 /// <c>{"type":"snapshot", ...}</c>, whenever a timer or the timeline changes, and at least once a
 /// minute so service health stays fresh. Read-only; actions still go through POST /timeline/data.
 /// </summary>
@@ -33,48 +33,49 @@ internal static class TimelineLive
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static int _clients;
 
-    public static void Map(WebApplication app, AppConfig config, Logger log, WebhookServer server)
+    /// <summary>Kept as an alias: /timeline itself answers WebSocket requests the same way.</summary>
+    public static void Map(WebApplication app, AppConfig config, Logger log, WebhookServer server) =>
+        app.Map(Path, (Delegate)((HttpContext ctx, int? limit) => HandleAsync(ctx, limit, config, log, server)));
+
+    public static async Task<IResult> HandleAsync(HttpContext ctx, int? limit, AppConfig config, Logger log, WebhookServer server)
     {
-        app.Map(Path, (Delegate)(async (HttpContext ctx, int? limit) =>
+        TimelineSite.NoCacheHeaders(ctx);
+        if (!config.Timeline.IsServed)
+            return Results.Json(new { ok = false, error = new { message = "not found" } }, statusCode: StatusCodes.Status404NotFound);
+        if (!ctx.WebSockets.IsWebSocketRequest)
+            return Results.Json(new { ok = false, error = new { message = "WebSocket only" } }, statusCode: StatusCodes.Status400BadRequest);
+
+        string? password = null;
+        if (ctx.Request.Headers.Origin.Count == 0 && TimelineSite.PasswordFrom(ctx.Request.Headers.Authorization.ToString()) is { } given)
         {
-            TimelineSite.NoCacheHeaders(ctx);
-            if (!config.Timeline.IsServed)
-                return Results.Json(new { ok = false, error = new { message = "not found" } }, statusCode: StatusCodes.Status404NotFound);
-            if (!ctx.WebSockets.IsWebSocketRequest)
-                return Results.Json(new { ok = false, error = new { message = "WebSocket only" } }, statusCode: StatusCodes.Status400BadRequest);
+            if (!WebhookServer.FixedTimeEquals(given, config.Timeline.Password))
+            {
+                log.Warn($"Timeline live: wrong password from {ctx.Connection.RemoteIpAddress}");
+                await Task.Delay(TimeSpan.FromSeconds(1), ctx.RequestAborted);
+                return Results.Text("Wrong password.", statusCode: StatusCodes.Status401Unauthorized);
+            }
+            password = given;
+        }
 
-            string? password = null;
-            if (ctx.Request.Headers.Origin.Count == 0 && TimelineSite.PasswordFrom(ctx.Request.Headers.Authorization.ToString()) is { } given)
-            {
-                if (!WebhookServer.FixedTimeEquals(given, config.Timeline.Password))
-                {
-                    log.Warn($"Timeline live: wrong password from {ctx.Connection.RemoteIpAddress}");
-                    await Task.Delay(TimeSpan.FromSeconds(1), ctx.RequestAborted);
-                    return Results.Text("Wrong password.", statusCode: StatusCodes.Status401Unauthorized);
-                }
-                password = given;
-            }
-
-            if (Interlocked.Increment(ref _clients) > MaxClients)
-            {
-                Interlocked.Decrement(ref _clients);
-                return Results.Json(new { ok = false, error = new { message = "too many live connections" } }, statusCode: StatusCodes.Status503ServiceUnavailable);
-            }
-            try
-            {
-                using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
-                await ServeAsync(socket, ctx, config, log, server, password, Math.Clamp(limit ?? DefaultEntries, 1, MaxEntries));
-            }
-            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException)
-            {
-                // The client went away; nothing to tell anyone.
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _clients);
-            }
-            return Results.Empty;
-        }));
+        if (Interlocked.Increment(ref _clients) > MaxClients)
+        {
+            Interlocked.Decrement(ref _clients);
+            return Results.Json(new { ok = false, error = new { message = "too many live connections" } }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        try
+        {
+            using var socket = await ctx.WebSockets.AcceptWebSocketAsync();
+            await ServeAsync(socket, ctx, config, log, server, password, Math.Clamp(limit ?? DefaultEntries, 1, MaxEntries));
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException)
+        {
+            // The client went away; nothing to tell anyone.
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _clients);
+        }
+        return Results.Empty;
     }
 
     private static async Task ServeAsync(WebSocket socket, HttpContext ctx, AppConfig config, Logger log, WebhookServer server, string? password, int limit)

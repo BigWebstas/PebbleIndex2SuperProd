@@ -1,5 +1,5 @@
-// Phone side of the Index2SP watch app. Keeps a WebSocket to the timeline's /live (falling back to
-// polling its /data), packs each snapshot small enough for the watch, and carries out the
+// Phone side of the Index2SP watch app. Keeps a WebSocket to the timeline page's address (falling
+// back to polling its /data), packs each snapshot small enough for the watch, and carries out the
 // watch's pause / resume / cancel through POST /data.
 // Plain ES5: PebbleKit JS runtimes differ between phone apps.
 
@@ -13,6 +13,7 @@ var RS = '\x1e';
 var settings = loadSettings();
 var socket = null;
 var wsFailures = 0;
+var wsPath = ''; // the page address itself; '/live' on Index2SP 1.62.0
 var retryTimer = null;
 var retryDelay = 5000;
 var pollTimer = null;
@@ -314,14 +315,16 @@ function connect() {
     return;
   }
   // Polling covers phone apps without WebSocket, and proxies that won't pass one through.
-  if (typeof WebSocket === 'undefined' || wsFailures >= 3) {
+  if (typeof WebSocket === 'undefined' || wsFailures >= 4) {
     startPolling();
     return;
   }
 
   var ws;
   try {
-    ws = new WebSocket(pageUrl.replace(/^http/i, 'ws') + '/live?limit=' + MAX_ENTRIES);
+    var address = pageUrl.replace(/^http/i, 'ws') + wsPath;
+    if (/^wss?:\/\/[^\/]+$/i.test(address)) address += '/';
+    ws = new WebSocket(address + '?limit=' + MAX_ENTRIES);
   } catch (e) {
     wsFailures++;
     scheduleRetry();
@@ -350,7 +353,10 @@ function connect() {
       update({ Status: 'Wrong password' });
       return; // retrying won't help until the settings change
     }
-    if (!live) wsFailures++;
+    if (!live) {
+      wsFailures++;
+      wsPath = wsPath ? '' : '/live'; // try the other address next time
+    }
     update({ Status: 'Offline' });
     scheduleRetry();
   };

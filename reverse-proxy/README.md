@@ -26,9 +26,11 @@ The optional [timeline page](../README.md#configure) lives at `/timeline` on the
 [`iis-timeline-web.config`](iis-timeline-web.config) publishes just that page as its own IIS site
 (own hostname, HTTPS), keeping the webhook separate; follow the comments in the file.
 
-Its live feed, `/timeline/live`, is a WebSocket. Caddy and cloudflared pass that through on their
-own; the nginx config has a block for it; IIS needs the **WebSocket Protocol** feature installed
-(Server Manager → Web Server → Application Development).
+Its live feed is a WebSocket on the page's own address (and on `/timeline/live`). Caddy and
+cloudflared pass that through on their own; the nginx config has a block for it; IIS needs the
+**WebSocket Protocol** feature installed (Server Manager → Web Server → Application Development),
+and nothing in web.config (its `webSocket` section is locked, so setting it there breaks the site
+with a 500.19).
 
 The webhook configs and tunnels above forward every path, so once the timeline is enabled it's
 also reachable, behind its password, on your webhook's hostname. To keep it off there in IIS, add

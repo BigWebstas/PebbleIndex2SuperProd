@@ -25,8 +25,11 @@ internal static class TimelineSite
     /// <summary>Settings are read per request, so tray changes apply without restarting the listener.</summary>
     public static void Map(WebApplication app, AppConfig config, Logger log, WebhookServer server)
     {
-        app.MapGet(Path, (Delegate)(async (HttpContext ctx) =>
+        app.MapGet(Path, (Delegate)(async (HttpContext ctx, int? limit) =>
         {
+            // One address for both: browsers get the page, WebSocket clients the live feed, which
+            // signs in its own way (a browser can't send the password header on a WebSocket).
+            if (ctx.WebSockets.IsWebSocketRequest) return await TimelineLive.HandleAsync(ctx, limit, config, log, server);
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
             var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
             ctx.Response.Headers.ContentSecurityPolicy =
