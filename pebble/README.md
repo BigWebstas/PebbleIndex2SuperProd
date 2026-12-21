@@ -7,8 +7,13 @@ theme picked on the settings page.
 
 - **Timers**: a ring empties as each one runs down. Select opens Pause / Resume and Cancel. A
   double buzz when one finishes.
-- **Recent**: a tick or a cross for how each went. Select opens the entry with what it led to
-  (`+` done, `x` failed, `~` queued).
+- **Timeline**: the whole history, newest first, with a tick or a cross for how each went. Keep
+  scrolling and older entries load a page at a time (the watch holds 300 at once, 40 on the
+  original Pebble, and loads newer ones back in on the way up). Select opens the entry in full:
+  what was said and everything it led to (`+` done, `x` failed, `~` queued), with details.
+
+Swipes and taps work on watches with a touchscreen. The timers and newest entries are kept on the
+watch, so the app opens straight onto them and catches up once the phone connects.
 
 The phone half (`src/pkjs/index.js`) holds a WebSocket to `/timeline/live` and falls back to
 polling `/timeline/data` every 15 s if WebSocket isn't available or keeps failing (for example,

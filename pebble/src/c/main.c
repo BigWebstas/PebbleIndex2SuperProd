@@ -1,25 +1,46 @@
-// Index2SP on the wrist: live timers and the latest timeline entries, styled like the system apps
-// (status bar, stock menu cells, action menu) in a light or dark theme.
+// Index2SP on the wrist: live timers and the whole timeline, styled like the system apps
+// (status bar, stock menu cells, action menu) in a light or dark theme, with touch navigation.
 //
-// The phone (src/pkjs/index.js) keeps a WebSocket to Index2SP's timeline and sends the state here
-// as two packed strings: records split by RS (0x1e), fields by FS (0x1f).
+// The phone (src/pkjs/index.js) keeps a WebSocket to Index2SP's timeline and sends packed
+// strings: records split by RS (0x1e), fields by FS (0x1f).
 //   Timers:  id FS title FS secondsLeft FS durationSeconds FS paused(0/1)
-//   Entries: title FS detail FS unixTime FS failed(0/1)
-// Countdowns run on the watch between updates, so the phone only talks when something changes.
+//   Entries: id FS title FS unixTime FS failed(0/1)     with Mode (head / older / newer) and More
+//   Detail:  the full text of one entry (DetailId), fetched when it's opened
+// The watch holds a window of entries and asks for the next page at either end, so the whole
+// timeline can be scrolled. Countdowns run here between updates, and the timers and newest
+// entries are kept on the watch so the next launch shows them straight away.
 
 #include <pebble.h>
 
 #define MAX_TIMERS 8
-#define MAX_ENTRIES 8
+// The original Pebble has a quarter of the memory, so it holds less.
+#if defined(PBL_PLATFORM_APLITE)
+#define MAX_ENTRIES 40
+#define CACHED_ENTRIES 10
+#define DETAIL_LEN 400
+#define CACHE_MAX 1024
+#else
+#define MAX_ENTRIES 300
+#define CACHED_ENTRIES 20
+#define DETAIL_LEN 1024
+#define CACHE_MAX 2048
+#endif
 #define ID_LEN 48
 #define TITLE_LEN 40
-#define DETAIL_LEN 160
 #define STATUS_LEN 64
 #define FS '\x1f'
 #define RS '\x1e'
-#define PERSIST_THEME 1
+#define GS '\x1d'
 #define RECT_CELL_HEIGHT 44
 #define ICON_SIZE 22
+
+// Persist keys. The cache is one blob split over 256-byte keys.
+#define PERSIST_THEME 1
+#define PERSIST_CACHE_LENGTH 2
+#define PERSIST_CACHE_SAVED 3
+#define PERSIST_CACHE_CHUNK 10
+
+enum { ModeHead = 0, ModeOlder = 1, ModeNewer = 2 };
 
 typedef struct {
   char id[ID_LEN];
@@ -32,15 +53,17 @@ typedef struct {
 } Timer;
 
 typedef struct {
-  char title[TITLE_LEN];
-  char detail[DETAIL_LEN];
+  int32_t id;
   time_t at;
   bool failed;
+  char title[TITLE_LEN];
 } Entry;
 
 typedef struct {
   GColor background, text, secondary, highlight, highlight_text, accent, failed;
 } Theme;
+
+typedef enum { RowEntry, RowNewer, RowOlder, RowEmpty } RowKind;
 
 static Window *s_window;
 static StatusBarLayer *s_status_bar;
@@ -53,16 +76,21 @@ static TextLayer *s_detail_title;
 static TextLayer *s_detail_meta;
 static TextLayer *s_detail_body;
 static char s_detail_when[40];
-static Entry s_detail_entry;  // a copy, so an update while it's open can't change it
+static char s_detail_text[DETAIL_LEN];
+static Entry s_detail_entry;  // a copy, so a page arriving while it's open can't change it
 
 static ActionMenu *s_action_menu;
-static ActionMenuLevel *s_action_level;
 static char s_action_timer_id[ID_LEN];
 
 static Timer s_timers[MAX_TIMERS];
 static int s_timer_count;
 static Entry s_entries[MAX_ENTRIES];
 static int s_entry_count;
+static bool s_more_older;     // the server has entries older than the last one here
+static bool s_newer_dropped;  // newer entries were let go to make room; the list isn't at the top
+static bool s_loading;        // a page has been asked for
+static AppTimer *s_loading_timeout;
+static time_t s_next_auto_page;  // after a failed page, scrolling waits a little before asking again
 static char s_status[STATUS_LEN] = "Connecting...";
 static bool s_have_data;
 static TimeUnits s_tick_unit;
@@ -100,14 +128,14 @@ static void style_status_bar(StatusBarLayer *bar) {
 
 static void apply_theme(void) {
   s_theme = theme_for(s_dark);
-  if (s_window) {
+  if (s_menu) {
     window_set_background_color(s_window, s_theme.background);
     style_status_bar(s_status_bar);
     menu_layer_set_normal_colors(s_menu, s_theme.background, s_theme.text);
     menu_layer_set_highlight_colors(s_menu, s_theme.highlight, s_theme.highlight_text);
     layer_mark_dirty(menu_layer_get_layer(s_menu));
   }
-  if (s_detail_window) {
+  if (s_detail_body) {
     window_set_background_color(s_detail_window, s_theme.background);
     style_status_bar(s_detail_status_bar);
     text_layer_set_text_color(s_detail_title, s_theme.text);
@@ -119,11 +147,11 @@ static void apply_theme(void) {
 // ---- Parsing ---------------------------------------------------------------------------------
 
 // Copies one field into `out` (cut at a character boundary if too long) and returns the
-// separator that ended it: FS, RS or '\0'.
+// separator that ended it: FS, RS or '\0'. GS also ends a field (it splits the cache blob).
 static char read_field(const char **p, char *out, size_t size) {
   size_t n = 0;
   bool cut = false;
-  while (**p && **p != FS && **p != RS) {
+  while (**p && **p != FS && **p != RS && **p != GS) {
     if (n + 1 < size) out[n++] = **p;
     else cut = true;
     (*p)++;
@@ -140,7 +168,7 @@ static char read_field(const char **p, char *out, size_t size) {
   }
   out[n] = '\0';
   char sep = **p;
-  if (sep) (*p)++;
+  if (sep && sep != GS) (*p)++;
   return sep;
 }
 
@@ -149,11 +177,10 @@ static void skip_record(const char **p, char sep) {
   while (sep == FS) sep = read_field(p, scratch, sizeof scratch);
 }
 
-static void parse_timers(const char *s) {
-  time_t now = time(NULL);
+static void parse_timers(const char *s, time_t base) {
   char num[12];
   s_timer_count = 0;
-  while (*s && s_timer_count < MAX_TIMERS) {
+  while (*s && *s != GS && s_timer_count < MAX_TIMERS) {
     Timer *t = &s_timers[s_timer_count];
     read_field(&s, t->id, sizeof t->id);
     read_field(&s, t->title, sizeof t->title);
@@ -164,26 +191,28 @@ static void parse_timers(const char *s) {
     char sep = read_field(&s, num, sizeof num);
     t->paused = num[0] == '1';
     skip_record(&s, sep);
-    t->base = now;
-    t->buzzed = t->left <= 0;  // already over: the phone just hasn't heard it's gone yet
+    t->base = base;
     if (t->id[0]) s_timer_count++;
   }
 }
 
-static void parse_entries(const char *s) {
+// Reads up to `max` entries into `out`, newest first as sent; returns how many.
+static int parse_entries(const char *s, Entry *out, int max) {
   char num[16];
-  s_entry_count = 0;
-  while (*s && s_entry_count < MAX_ENTRIES) {
-    Entry *e = &s_entries[s_entry_count];
+  int count = 0;
+  while (*s && *s != GS && count < max) {
+    Entry *e = &out[count];
+    read_field(&s, num, sizeof num);
+    e->id = atol(num);
     read_field(&s, e->title, sizeof e->title);
-    read_field(&s, e->detail, sizeof e->detail);
     read_field(&s, num, sizeof num);
     e->at = (time_t)atol(num);
     char sep = read_field(&s, num, sizeof num);
     e->failed = num[0] == '1';
     skip_record(&s, sep);
-    s_entry_count++;
+    if (e->id > 0) count++;
   }
+  return count;
 }
 
 // ---- Formatting ------------------------------------------------------------------------------
@@ -208,6 +237,59 @@ static void format_ago(time_t at, char *out, size_t size) {
   else if (ago < 3600) snprintf(out, size, "%dm ago", (int)(ago / 60));
   else if (ago < 86400) snprintf(out, size, "%dh ago", (int)(ago / 3600));
   else strftime(out, size, "%b %e", localtime(&at));
+}
+
+// ---- Cache -----------------------------------------------------------------------------------
+// Timers (with the time left now) GS the newest entries, saved when the app closes.
+
+static char s_blob[CACHE_MAX];  // shared by saving and loading, which never overlap
+
+static void save_cache(void) {
+  char *blob = s_blob;
+  size_t n = 0;
+  for (int i = 0; i < s_timer_count && n < CACHE_MAX; i++) {
+    const Timer *t = &s_timers[i];
+    n += snprintf(blob + n, CACHE_MAX - n, "%s%s%c%s%c%d%c%d%c%d", i ? "\x1e" : "", t->id, FS, t->title, FS,
+                  (int)timer_left(t), FS, (int)t->duration, FS, t->paused ? 1 : 0);
+  }
+  if (n < CACHE_MAX - 1) blob[n++] = GS;
+  // Only the top of the timeline: a window scrolled deep into history isn't what opens next time.
+  int entries = s_newer_dropped ? 0 : (s_entry_count < CACHED_ENTRIES ? s_entry_count : CACHED_ENTRIES);
+  for (int i = 0; i < entries && n < CACHE_MAX; i++) {
+    const Entry *e = &s_entries[i];
+    size_t before = n;
+    n += snprintf(blob + n, CACHE_MAX - n, "%s%d%c%s%c%d%c%d", i ? "\x1e" : "", (int)e->id, FS, e->title, FS,
+                  (int)e->at, FS, e->failed ? 1 : 0);
+    if (n >= CACHE_MAX) { n = before; break; }  // that one didn't fit whole
+  }
+  if (n >= CACHE_MAX) n = CACHE_MAX - 1;
+
+  for (size_t off = 0, key = PERSIST_CACHE_CHUNK; off < n; off += PERSIST_DATA_MAX_LENGTH, key++) {
+    size_t len = n - off < PERSIST_DATA_MAX_LENGTH ? n - off : PERSIST_DATA_MAX_LENGTH;
+    persist_write_data(key, blob + off, len);
+  }
+  persist_write_int(PERSIST_CACHE_LENGTH, (int32_t)n);
+  persist_write_int(PERSIST_CACHE_SAVED, (int32_t)time(NULL));
+}
+
+static void load_cache(void) {
+  if (!persist_exists(PERSIST_CACHE_LENGTH)) return;
+  char *blob = s_blob;
+  int32_t n = persist_read_int(PERSIST_CACHE_LENGTH);
+  if (n <= 0 || n >= CACHE_MAX) return;
+  for (int32_t off = 0, key = PERSIST_CACHE_CHUNK; off < n; off += PERSIST_DATA_MAX_LENGTH, key++) {
+    int32_t len = n - off < PERSIST_DATA_MAX_LENGTH ? n - off : PERSIST_DATA_MAX_LENGTH;
+    if (persist_read_data(key, blob + off, len) != len) return;
+  }
+  blob[n] = '\0';
+
+  // Running timers carry on from when they were saved; ones that ended meanwhile show Done, quietly.
+  parse_timers(blob, (time_t)persist_read_int(PERSIST_CACHE_SAVED));
+  for (int i = 0; i < s_timer_count; i++) s_timers[i].buzzed = timer_left(&s_timers[i]) == 0;
+  const char *entries = strchr(blob, GS);
+  if (entries) s_entry_count = parse_entries(entries + 1, s_entries, MAX_ENTRIES);
+  s_have_data = true;
+  snprintf(s_status, sizeof s_status, "Updating...");
 }
 
 // ---- Ticking ---------------------------------------------------------------------------------
@@ -242,99 +324,160 @@ static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
 
 // ---- Phone -----------------------------------------------------------------------------------
 
-static void send_action(const char *action, const char *id) {
+static bool send_to_phone(const char *action, const char *timer_id, int32_t entry_id) {
   DictionaryIterator *it;
-  if (app_message_outbox_begin(&it) != APP_MSG_OK) return;
+  if (app_message_outbox_begin(&it) != APP_MSG_OK) return false;
   dict_write_cstring(it, MESSAGE_KEY_Action, action);
-  dict_write_cstring(it, MESSAGE_KEY_TimerId, id);
-  app_message_outbox_send();
+  if (timer_id) dict_write_cstring(it, MESSAGE_KEY_TimerId, timer_id);
+  if (entry_id) dict_write_int32(it, MESSAGE_KEY_EntryId, entry_id);
+  return app_message_outbox_send() == APP_MSG_OK;
+}
+
+// ---- Entry rows ------------------------------------------------------------------------------
+// Section 1 is: [Newer...] entries [Older...], or one placeholder row.
+
+static uint16_t entry_rows(void) {
+  if (s_entry_count == 0) return 1;
+  return s_entry_count + (s_newer_dropped ? 1 : 0) + (s_more_older ? 1 : 0);
+}
+
+static RowKind entry_row_kind(uint16_t row, int *index) {
+  if (s_entry_count == 0) return RowEmpty;
+  if (s_newer_dropped) {
+    if (row == 0) return RowNewer;
+    row--;
+  }
+  if (row < s_entry_count) { *index = row; return RowEntry; }
+  return RowOlder;
+}
+
+static uint16_t row_of_entry(int index) { return index + (s_newer_dropped ? 1 : 0); }
+
+static void loading_timed_out(void *data) {
+  s_loading_timeout = NULL;
+  s_loading = false;
+  s_next_auto_page = time(NULL) + 10;
+  if (s_menu) menu_layer_reload_data(s_menu);
+}
+
+static void stop_loading(void) {
+  s_loading = false;
+  if (s_loading_timeout) app_timer_cancel(s_loading_timeout);
+  s_loading_timeout = NULL;
+}
+
+static void request_page(int mode) {
+  if (s_loading || s_entry_count == 0) return;
+  int32_t id = mode == ModeOlder ? s_entries[s_entry_count - 1].id : s_entries[0].id;
+  s_loading = send_to_phone(mode == ModeOlder ? "older" : "newer", NULL, id);
+  if (s_loading) s_loading_timeout = app_timer_register(20000, loading_timed_out, NULL);
+}
+
+// Drawing the Newer / Older row means it was scrolled to, so it fetches itself, from the next
+// turn of the loop (not inside the draw), and not straight after a failure.
+static void auto_request(void *data) {
+  if (time(NULL) >= s_next_auto_page) request_page((int)(uintptr_t)data);
 }
 
 static uint16_t rows_in(uint16_t section) {
-  int count = section == 0 ? s_timer_count : s_entry_count;
-  return count > 0 ? count : 1;
+  if (section == 0) return s_timer_count > 0 ? s_timer_count : 1;
+  return entry_rows();
 }
 
-static void inbox_received(DictionaryIterator *iter, void *context) {
-  Tuple *t;
-  if ((t = dict_find(iter, MESSAGE_KEY_Theme))) {
-    s_dark = t->value->int32 == 1;
-    persist_write_int(PERSIST_THEME, s_dark ? 1 : 0);
-    apply_theme();
-  }
-  if ((t = dict_find(iter, MESSAGE_KEY_Timers))) { parse_timers(t->value->cstring); s_have_data = true; }
-  if ((t = dict_find(iter, MESSAGE_KEY_Entries))) { parse_entries(t->value->cstring); s_have_data = true; }
-  if ((t = dict_find(iter, MESSAGE_KEY_Status))) strncpy(s_status, t->value->cstring, STATUS_LEN - 1);
+static void select_entry_row(uint16_t row) {
   if (!s_menu) return;
+  uint16_t rows = entry_rows();
+  if (row >= rows) row = rows - 1;
+  menu_layer_set_selected_index(s_menu, (MenuIndex) { .section = 1, .row = row }, MenuRowAlignNone, false);
+}
 
-  // Keep the highlight on a row that still exists.
-  MenuIndex sel = menu_layer_get_selected_index(s_menu);
-  menu_layer_reload_data(s_menu);
-  if (sel.row >= rows_in(sel.section)) {
-    sel.row = rows_in(sel.section) - 1;
-    menu_layer_set_selected_index(s_menu, sel, MenuRowAlignCenter, false);
+static int find_entry(int32_t id) {
+  for (int i = 0; i < s_entry_count; i++)
+    if (s_entries[i].id == id) return i;
+  return -1;
+}
+
+// Applies a page. Keeps the highlight on the entry it was on, wherever that entry moves.
+static void apply_entries(const char *packed, int mode, bool more) {
+  static Entry page[16];
+  int count = parse_entries(packed, page, 16);
+  if (mode != ModeHead) {
+    stop_loading();
+    if (count == 0 && more) s_next_auto_page = time(NULL) + 10;  // the phone couldn't get it
   }
-  update_tick();
-}
 
-// ---- Timer actions (system action menu) ------------------------------------------------------
+  MenuIndex sel = s_menu ? menu_layer_get_selected_index(s_menu) : (MenuIndex) { 0, 0 };
+  int sel_index = -1;
+  RowKind sel_kind = RowEmpty;
+  int32_t sel_id = 0;
+  if (sel.section == 1) {
+    sel_kind = entry_row_kind(sel.row, &sel_index);
+    if (sel_kind == RowEntry) sel_id = s_entries[sel_index].id;
+  }
+  int old_count = s_entry_count;
 
-typedef enum { ActPause, ActResume, ActCancel } TimerAct;
-
-static Timer *find_timer(const char *id) {
-  for (int i = 0; i < s_timer_count; i++)
-    if (strcmp(s_timers[i].id, id) == 0) return &s_timers[i];
-  return NULL;
-}
-
-static void action_performed(ActionMenu *menu, const ActionMenuItem *item, void *context) {
-  TimerAct act = (TimerAct)(uintptr_t)action_menu_item_get_action_data(item);
-  Timer *t = find_timer(s_action_timer_id);
-  if (act == ActCancel) {
-    send_action("cancel", s_action_timer_id);
-    if (t) {
-      int i = t - s_timers;
-      for (; i < s_timer_count - 1; i++) s_timers[i] = s_timers[i + 1];
-      s_timer_count--;
+  if (mode == ModeOlder) {
+    s_more_older = more;
+    int drop = s_entry_count + count - MAX_ENTRIES;
+    if (drop > 0) {
+      memmove(s_entries, s_entries + drop, (s_entry_count - drop) * sizeof(Entry));
+      s_entry_count -= drop;
+      s_newer_dropped = true;
+    }
+    memcpy(s_entries + s_entry_count, page, count * sizeof(Entry));
+    s_entry_count += count;
+    if (sel_kind == RowOlder && count > 0) {
+      // Move onto the first of the newly loaded entries.
+      sel_id = page[0].id;
+      sel_kind = RowEntry;
+    }
+  } else if (mode == ModeNewer) {
+    s_newer_dropped = more;
+    int keep = s_entry_count;
+    if (keep + count > MAX_ENTRIES) {
+      keep = MAX_ENTRIES - count;
+      s_more_older = true;
+    }
+    memmove(s_entries + count, s_entries, keep * sizeof(Entry));
+    memcpy(s_entries, page, count * sizeof(Entry));
+    s_entry_count = keep + count;
+    if (sel_kind == RowNewer && count > 0) {
+      sel_id = page[count - 1].id;
+      sel_kind = RowEntry;
     }
   } else {
-    send_action(act == ActPause ? "pause" : "resume", s_action_timer_id);
-    if (t) {
-      // Show it straight away; the next update from the phone confirms or undoes it.
-      t->left = timer_left(t);
-      t->base = time(NULL);
-      t->paused = act == ActPause;
+    // The newest page, live. Scrolled away from the top, it waits until the list comes back up.
+    if (s_newer_dropped) return;
+    if (count == 0) {
+      s_entry_count = 0;
+      s_more_older = false;
+    } else {
+      // Keep older entries already loaded below the page; the page replaces the rest.
+      int32_t oldest_in_page = page[count - 1].id;
+      int keep_from = 0;
+      while (keep_from < s_entry_count && s_entries[keep_from].id >= oldest_in_page) keep_from++;
+      int keep = s_entry_count - keep_from;
+      if (count + keep > MAX_ENTRIES) {
+        keep = MAX_ENTRIES - count;
+        s_more_older = true;
+      } else if (keep == 0) {
+        s_more_older = more;
+      }
+      memmove(s_entries + count, s_entries + keep_from, keep * sizeof(Entry));
+      memcpy(s_entries, page, count * sizeof(Entry));
+      s_entry_count = count + keep;
     }
   }
-  if (s_menu) menu_layer_reload_data(s_menu);
-  update_tick();
-}
 
-static void action_menu_closed(ActionMenu *menu, const ActionMenuItem *performed, void *context) {
-  action_menu_hierarchy_destroy(action_menu_get_root_level(menu), NULL, NULL);
-  s_action_menu = NULL;
-  s_action_level = NULL;
-}
-
-static void open_timer_actions(const Timer *t) {
-  strncpy(s_action_timer_id, t->id, ID_LEN - 1);
-  s_action_timer_id[ID_LEN - 1] = '\0';
-  s_action_level = action_menu_level_create(2);
-  if (t->paused) action_menu_level_add_action(s_action_level, "Resume", action_performed, (void *)(uintptr_t)ActResume);
-  else action_menu_level_add_action(s_action_level, "Pause", action_performed, (void *)(uintptr_t)ActPause);
-  action_menu_level_add_action(s_action_level, "Cancel timer", action_performed, (void *)(uintptr_t)ActCancel);
-
-  ActionMenuConfig config = {
-    .root_level = s_action_level,
-#if defined(PBL_COLOR)
-    .colors = { .background = s_theme.highlight, .foreground = GColorWhite },
-#else
-    .colors = { .background = GColorBlack, .foreground = GColorWhite },
-#endif
-    .align = ActionMenuAlignCenter,
-    .did_close = action_menu_closed,
-  };
-  s_action_menu = action_menu_open(&config);
+  if (!s_menu) return;
+  menu_layer_reload_data(s_menu);
+  if (sel.section != 1) return;
+  if (sel_kind == RowEntry) {
+    int at = find_entry(sel_id);
+    select_entry_row(at >= 0 ? row_of_entry(at) : sel.row);
+  } else if (old_count == 0 || sel.row >= entry_rows()) {
+    select_entry_row(sel.row);
+  }
 }
 
 // ---- Entry detail (like a notification) ------------------------------------------------------
@@ -358,6 +501,15 @@ static int16_t fit_text(TextLayer *layer, int16_t y, int16_t width) {
   GSize size = text_layer_get_content_size(layer);
   layer_set_frame(text_layer_get_layer(layer), GRect(0, y, width, size.h + 4));
   return y + size.h + 4;
+}
+
+static void layout_detail(void) {
+  GRect frame = layer_get_frame(scroll_layer_get_layer(s_detail_scroll));
+  int16_t y = PBL_IF_ROUND_ELSE(8, 2);
+  y = fit_text(s_detail_title, y, frame.size.w);
+  y = fit_text(s_detail_meta, y - 4, frame.size.w);
+  y = fit_text(s_detail_body, y + 4, frame.size.w);
+  scroll_layer_set_content_size(s_detail_scroll, GSize(frame.size.w, y + PBL_IF_ROUND_ELSE(40, 8)));
 }
 
 static void detail_load(Window *window) {
@@ -385,13 +537,8 @@ static void detail_load(Window *window) {
   s_detail_body = detail_text(GRect(0, 0, frame.size.w, 2000), fonts_get_system_font(FONT_KEY_GOTHIC_18));
   text_layer_set_text(s_detail_title, e->title);
   text_layer_set_text(s_detail_meta, s_detail_when);
-  text_layer_set_text(s_detail_body, e->detail[0] ? e->detail : "Nothing else happened.");
-
-  int16_t y = PBL_IF_ROUND_ELSE(8, 2);
-  y = fit_text(s_detail_title, y, frame.size.w);
-  y = fit_text(s_detail_meta, y - 4, frame.size.w);
-  y = fit_text(s_detail_body, y + 4, frame.size.w);
-  scroll_layer_set_content_size(s_detail_scroll, GSize(frame.size.w, y + PBL_IF_ROUND_ELSE(40, 8)));
+  text_layer_set_text(s_detail_body, s_detail_text);
+  layout_detail();
   apply_theme();
 }
 
@@ -403,13 +550,126 @@ static void detail_unload(Window *window) {
   status_bar_layer_destroy(s_detail_status_bar);
   window_destroy(window);
   s_detail_window = NULL;
+  s_detail_body = NULL;
 }
 
 static void show_entry(const Entry *e) {
   s_detail_entry = *e;
+  snprintf(s_detail_text, sizeof s_detail_text, "%s",
+           send_to_phone("detail", NULL, e->id) ? "Loading..." : "Couldn't reach the phone.");
   s_detail_window = window_create();
   window_set_window_handlers(s_detail_window, (WindowHandlers) { .load = detail_load, .unload = detail_unload });
   window_stack_push(s_detail_window, true);
+}
+
+static void apply_detail(int32_t id, const char *text) {
+  if (id != s_detail_entry.id) return;
+  strncpy(s_detail_text, text[0] ? text : "Nothing else happened.", DETAIL_LEN - 1);
+  s_detail_text[DETAIL_LEN - 1] = '\0';
+  if (s_detail_body) {
+    text_layer_set_text(s_detail_body, s_detail_text);
+    layout_detail();
+  }
+}
+
+// ---- Messages from the phone -----------------------------------------------------------------
+
+static void inbox_received(DictionaryIterator *iter, void *context) {
+  Tuple *t;
+  if ((t = dict_find(iter, MESSAGE_KEY_Theme))) {
+    s_dark = t->value->int32 == 1;
+    persist_write_int(PERSIST_THEME, s_dark ? 1 : 0);
+    apply_theme();
+  }
+  if ((t = dict_find(iter, MESSAGE_KEY_Status))) strncpy(s_status, t->value->cstring, STATUS_LEN - 1);
+  if ((t = dict_find(iter, MESSAGE_KEY_Detail))) {
+    Tuple *id = dict_find(iter, MESSAGE_KEY_DetailId);
+    apply_detail(id ? id->value->int32 : 0, t->value->cstring);
+  }
+  if ((t = dict_find(iter, MESSAGE_KEY_Timers))) {
+    parse_timers(t->value->cstring, time(NULL));
+    // Already over: the phone just hasn't heard it's gone yet.
+    for (int i = 0; i < s_timer_count; i++) s_timers[i].buzzed = s_timers[i].left <= 0;
+    s_have_data = true;
+  }
+  if ((t = dict_find(iter, MESSAGE_KEY_Entries))) {
+    Tuple *mode = dict_find(iter, MESSAGE_KEY_Mode);
+    Tuple *more = dict_find(iter, MESSAGE_KEY_More);
+    apply_entries(t->value->cstring, mode ? mode->value->int32 : ModeHead, more && more->value->int32 == 1);
+    s_have_data = true;
+  } else if (s_menu) {
+    // Keep the highlight on a row that still exists.
+    MenuIndex sel = menu_layer_get_selected_index(s_menu);
+    menu_layer_reload_data(s_menu);
+    if (sel.row >= rows_in(sel.section)) {
+      sel.row = rows_in(sel.section) - 1;
+      menu_layer_set_selected_index(s_menu, sel, MenuRowAlignCenter, false);
+    }
+  }
+  update_tick();
+}
+
+static void outbox_failed(DictionaryIterator *iter, AppMessageResult reason, void *context) {
+  if (s_loading) loading_timed_out(NULL);
+}
+
+// ---- Timer actions (system action menu) ------------------------------------------------------
+
+typedef enum { ActPause, ActResume, ActCancel } TimerAct;
+
+static Timer *find_timer(const char *id) {
+  for (int i = 0; i < s_timer_count; i++)
+    if (strcmp(s_timers[i].id, id) == 0) return &s_timers[i];
+  return NULL;
+}
+
+static void action_performed(ActionMenu *menu, const ActionMenuItem *item, void *context) {
+  TimerAct act = (TimerAct)(uintptr_t)action_menu_item_get_action_data(item);
+  Timer *t = find_timer(s_action_timer_id);
+  if (act == ActCancel) {
+    send_to_phone("cancel", s_action_timer_id, 0);
+    if (t) {
+      int i = t - s_timers;
+      for (; i < s_timer_count - 1; i++) s_timers[i] = s_timers[i + 1];
+      s_timer_count--;
+    }
+  } else {
+    send_to_phone(act == ActPause ? "pause" : "resume", s_action_timer_id, 0);
+    if (t) {
+      // Show it straight away; the next update from the phone confirms or undoes it.
+      t->left = timer_left(t);
+      t->base = time(NULL);
+      t->paused = act == ActPause;
+    }
+  }
+  if (s_menu) menu_layer_reload_data(s_menu);
+  update_tick();
+}
+
+static void action_menu_closed(ActionMenu *menu, const ActionMenuItem *performed, void *context) {
+  action_menu_hierarchy_destroy(action_menu_get_root_level(menu), NULL, NULL);
+  s_action_menu = NULL;
+}
+
+static void open_timer_actions(const Timer *t) {
+  strncpy(s_action_timer_id, t->id, ID_LEN - 1);
+  s_action_timer_id[ID_LEN - 1] = '\0';
+  ActionMenuLevel *level = action_menu_level_create(2);
+  if (t->paused) action_menu_level_add_action(level, "Resume", action_performed, (void *)(uintptr_t)ActResume);
+  else action_menu_level_add_action(level, "Pause", action_performed, (void *)(uintptr_t)ActPause);
+  action_menu_level_add_action(level, "Cancel timer", action_performed, (void *)(uintptr_t)ActCancel);
+
+  ActionMenuConfig config = {
+    .root_level = level,
+#if defined(PBL_COLOR)
+    .colors = { .background = s_theme.highlight, .foreground = GColorWhite },
+#else
+    .colors = { .background = GColorBlack, .foreground = GColorWhite },
+#endif
+    .align = ActionMenuAlignCenter,
+    .did_close = action_menu_closed,
+  };
+  s_action_menu = action_menu_open(&config);
 }
 
 // ---- Main menu -------------------------------------------------------------------------------
@@ -451,7 +711,6 @@ static void draw_entry_icon(GContext *ctx, GRect box, const Entry *e, GColor for
     graphics_draw_line(ctx, GPoint(x + 8, y + 16), GPoint(x + 18, y + 5));
   }
 }
-
 #endif
 
 // The stock cell layout with an icon drawn in the theme's colors (bitmaps can't follow the theme).
@@ -503,7 +762,7 @@ static int16_t menu_header_height(MenuLayer *menu, uint16_t section, void *data)
 static void menu_draw_header(GContext *ctx, const Layer *cell, uint16_t section, void *data) {
   char header[STATUS_LEN + 12];
   if (section == 0 && s_status[0]) snprintf(header, sizeof header, "Timers - %s", s_status);
-  else snprintf(header, sizeof header, section == 0 ? "Timers" : "Recent");
+  else snprintf(header, sizeof header, section == 0 ? "Timers" : "Timeline");
   graphics_context_set_text_color(ctx, s_theme.secondary);
   menu_cell_basic_header_draw(ctx, cell, header);
 }
@@ -521,26 +780,46 @@ static void menu_draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, vo
     char sub[TITLE_LEN + 10];
     snprintf(sub, sizeof sub, "%s%s", t->title, t->paused ? " - paused" : "");
     draw_cell(ctx, cell, line, sub, t, NULL);
-  } else {
-    if (s_entry_count == 0) {
+    return;
+  }
+
+  int i = 0;
+  switch (entry_row_kind(index->row, &i)) {
+    case RowEmpty:
       draw_cell(ctx, cell, s_have_data ? "Nothing yet" : "Waiting...", NULL, NULL, NULL);
-      return;
+      break;
+    case RowNewer:
+      draw_cell(ctx, cell, s_loading ? "Loading..." : "Newer", NULL, NULL, NULL);
+      if (!s_loading) app_timer_register(0, auto_request, (void *)(uintptr_t)ModeNewer);
+      break;
+    case RowOlder:
+      draw_cell(ctx, cell, s_loading ? "Loading..." : "Older", NULL, NULL, NULL);
+      if (!s_loading) app_timer_register(0, auto_request, (void *)(uintptr_t)ModeOlder);
+      break;
+    case RowEntry: {
+      const Entry *e = &s_entries[i];
+      format_ago(e->at, line, sizeof line);
+      if (e->failed) strncat(line, " - failed", sizeof line - strlen(line) - 1);
+      draw_cell(ctx, cell, e->title, line, NULL, e);
+      break;
     }
-    const Entry *e = &s_entries[index->row];
-    format_ago(e->at, line, sizeof line);
-    if (e->failed) strncat(line, " - failed", sizeof line - strlen(line) - 1);
-    draw_cell(ctx, cell, e->title, line, NULL, e);
   }
 }
 
 // Select opens a timer's actions, or an entry.
 static void menu_select(MenuLayer *menu, MenuIndex *index, void *data) {
-  if (index->section == 1) {
-    if (index->row < s_entry_count) show_entry(&s_entries[index->row]);
+  if (index->section == 0) {
+    if (index->row >= s_timer_count || timer_done(&s_timers[index->row])) return;
+    open_timer_actions(&s_timers[index->row]);
     return;
   }
-  if (index->row >= s_timer_count || timer_done(&s_timers[index->row])) return;
-  open_timer_actions(&s_timers[index->row]);
+  int i = 0;
+  switch (entry_row_kind(index->row, &i)) {
+    case RowEntry: show_entry(&s_entries[i]); break;
+    case RowNewer: request_page(ModeNewer); break;
+    case RowOlder: request_page(ModeOlder); break;
+    default: break;
+  }
 }
 
 static void window_load(Window *window) {
@@ -574,8 +853,13 @@ static void window_unload(Window *window) {
 static void init(void) {
   s_dark = persist_exists(PERSIST_THEME) && persist_read_int(PERSIST_THEME) == 1;
   s_theme = theme_for(s_dark);
+  load_cache();
+
+  // Swipes and taps drive the menus and the entry page on watches with a touchscreen.
+  (void)app_touch_navigation_enable(true);  // a stub on watches without a touchscreen
 
   app_message_register_inbox_received(inbox_received);
+  app_message_register_outbox_failed(outbox_failed);
   uint32_t inbox = app_message_inbox_size_maximum();
   app_message_open(inbox < 3072 ? inbox : 3072, 128);
 
@@ -587,6 +871,7 @@ static void init(void) {
 }
 
 static void deinit(void) {
+  save_cache();
   tick_timer_service_unsubscribe();
   window_destroy(s_window);
 }

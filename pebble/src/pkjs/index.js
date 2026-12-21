@@ -1,11 +1,12 @@
 // Phone side of the Index2SP watch app. Keeps a WebSocket to the timeline page's address (falling
-// back to polling its /data), packs each snapshot small enough for the watch, and carries out the
-// watch's pause / resume / cancel through POST /data.
+// back to polling its /data), packs each snapshot small enough for the watch, serves the watch
+// older and newer pages of the timeline and the full text of an entry, and carries out its
+// pause / resume / cancel through POST /data.
 // Plain ES5: PebbleKit JS runtimes differ between phone apps.
 
 var MAX_TIMERS = 8;
-var MAX_ENTRIES = 8;
-var MAX_BYTES = 2600; // both lists together; the watch's inbox is 3 KB at most
+var PAGE = 15;          // entries per message, and in the live head
+var KNOWN_ENTRIES = 1000; // entries kept here, for opening one without another request
 var POLL_MS = 15000;
 var FS = '\x1f';
 var RS = '\x1e';
@@ -117,10 +118,12 @@ Pebble.addEventListener('webviewclosed', function (e) {
 });
 
 // ---- Sending to the watch ---------------------------------------------------------------------
-// Only the latest value of each key matters, so updates are merged while one is in flight.
+// Timers, status and theme: only the latest value matters, so they're merged while a message is
+// in flight. Pages and details: each one is an answer the watch is waiting for, so they queue.
 
 var pending = {};
 var known = {};   // what the watch has, or will have once the message in flight lands
+var queue = [];
 var inFlight = false;
 var failures = 0;
 
@@ -131,14 +134,24 @@ function update(fields) {
   flush();
 }
 
+function enqueue(msg) {
+  queue.push(msg);
+  flush();
+}
+
 function flush() {
   if (inFlight) return;
-  var msg = pending;
-  var keys = Object.keys(msg).filter(function (k) { return msg[k] !== known[k]; });
-  pending = {};
-  if (!keys.length) return;
-  var out = {};
-  keys.forEach(function (k) { out[k] = msg[k]; known[k] = msg[k]; });
+  var out, keys = [];
+  if (queue.length) {
+    out = queue.shift();
+  } else {
+    var msg = pending;
+    keys = Object.keys(msg).filter(function (k) { return msg[k] !== known[k]; });
+    pending = {};
+    if (!keys.length) return;
+    out = {};
+    keys.forEach(function (k) { out[k] = msg[k]; known[k] = msg[k]; });
+  }
   inFlight = true;
   Pebble.sendAppMessage(out, function () {
     inFlight = false;
@@ -146,11 +159,22 @@ function flush() {
     flush();
   }, function () {
     inFlight = false;
-    keys.forEach(function (k) {
-      known[k] = undefined;
-      if (!(k in pending)) pending[k] = out[k];
-    });
-    if (++failures <= 5) setTimeout(flush, 1000 * failures);
+    if (keys.length) {
+      keys.forEach(function (k) {
+        known[k] = undefined;
+        if (!(k in pending)) pending[k] = out[k];
+      });
+    } else {
+      queue.unshift(out);
+    }
+    if (++failures <= 5) return setTimeout(flush, 1000 * failures);
+    // The watch isn't taking messages (still starting, or gone). Forget what it has, so the next
+    // update sends everything again instead of assuming it arrived.
+    console.log('Index2SP: the watch is not answering; will resend on the next update');
+    queue = [];
+    known = {};
+    lastHead = null;
+    failures = 0;
   });
 }
 
@@ -197,44 +221,129 @@ function entryTitle(e) {
   return first ? first.text : 'Webhook';
 }
 
+function stamp(at) {
+  var d = new Date(at);
+  return isNaN(d) ? '' : d.toLocaleString();
+}
+
+// The full story of one entry, for its page on the watch.
 function entryDetail(e) {
-  return (e.actions || []).map(function (a) { return mark(a.state) + ' ' + a.kind + ': ' + a.text; }).join('\n');
+  var lines = [];
+  if (e.transcription) lines.push(e.transcription, '');
+  (e.actions || []).forEach(function (a) {
+    lines.push(mark(a.state) + ' ' + a.kind + ': ' + a.text);
+    (a.details || []).forEach(function (d) { lines.push('   ' + d.label + ': ' + d.value); });
+  });
+  if (e.rejected > 1) lines.push('Turned away ' + e.rejected + ' times');
+  if (e.sortedBy) lines.push('Sorted by ' + e.sortedBy + (e.sortingFailed ? ' (failed)' : ''));
+  if (e.client) lines.push('From ' + e.client);
+  lines.push(stamp(e.at));
+  return lines.join('\n');
 }
 
 function entryFailed(e) {
   return !!e.failed || (e.actions || []).some(function (a) { return a.state === 'failed'; });
 }
 
+var entriesById = {};
+var entryIds = [];
+
+function remember(entries) {
+  (entries || []).forEach(function (e) {
+    if (!(e.id in entriesById)) entryIds.push(e.id);
+    entriesById[e.id] = e;
+  });
+  while (entryIds.length > KNOWN_ENTRIES) delete entriesById[entryIds.shift()];
+}
+
+function packEntries(entries) {
+  return (entries || []).slice(0, PAGE + 1).map(function (e) {
+    return [e.id, clip(entryTitle(e), 39), Math.round(Date.parse(e.at) / 1000), entryFailed(e) ? 1 : 0].join(FS);
+  }).join(RS);
+}
+
 // `age` is how long ago the snapshot arrived, so a re-send doesn't rewind running timers.
-function pack(s, age) {
-  var timers = (s.timers || []).slice(0, MAX_TIMERS).map(function (t) {
+function packTimers(s, age) {
+  return (s.timers || []).slice(0, MAX_TIMERS).map(function (t) {
     var left = t.paused ? t.leftMs : Math.max(0, t.leftMs - age);
     return [clip(t.id, 47), clip(t.title, 39), Math.round(left / 1000), Math.round(t.durationMs / 1000),
       t.paused ? 1 : 0].join(FS);
-  });
-  var entries = (s.entries || []).slice(0, MAX_ENTRIES).map(function (e) {
-    return [clip(entryTitle(e), 39), clip(entryDetail(e), 159, true), Math.round(Date.parse(e.at) / 1000),
-      entryFailed(e) ? 1 : 0].join(FS);
-  });
-  while (entries.length && utf8Length(timers.join(RS)) + utf8Length(entries.join(RS)) > MAX_BYTES) entries.pop();
-  return { Timers: timers.join(RS), Entries: entries.join(RS) };
+  }).join(RS);
+}
+
+var MODE_HEAD = 0, MODE_OLDER = 1, MODE_NEWER = 2;
+var lastHead = null;
+
+function sendPage(entries, mode, more) {
+  enqueue({ Entries: packEntries(entries), Mode: mode, More: more ? 1 : 0 });
 }
 
 function onSnapshot(s) {
   lastSnapshot = s;
   lastSnapshotAt = Date.now();
-  var fields = pack(s, 0);
-  fields.Status = s.timersEnabled === false ? 'off' : '';
-  update(fields);
+  remember(s.entries);
+  update({ Timers: packTimers(s, 0), Status: s.timersEnabled === false ? 'off' : '' });
+  var head = packEntries(s.entries) + '|' + (s.more ? 1 : 0);
+  if (head !== lastHead) {
+    lastHead = head;
+    sendPage(s.entries, MODE_HEAD, s.more);
+  }
 }
 
 // Puts the watch back in line with the server after an action failed.
 function resendLast(status) {
   if (!lastSnapshot) return update({ Status: status });
   known.Timers = undefined;
-  var fields = pack(lastSnapshot, Date.now() - lastSnapshotAt);
-  fields.Status = status;
-  update(fields);
+  update({ Timers: packTimers(lastSnapshot, Date.now() - lastSnapshotAt), Status: status });
+}
+
+function detailLimit() {
+  try { return Pebble.getActiveWatchInfo().platform === 'aplite' ? 399 : 1023; } catch (e) { return 399; }
+}
+
+// ---- Pages --------------------------------------------------------------------------------------
+
+function fetchEntries(query, done) {
+  request('GET', '/data?' + query, null, function (status, body) {
+    var s = null;
+    if (status === 200) { try { s = JSON.parse(body); } catch (e) { } }
+    if (!s) update({ Status: clip(errorFrom(status, body), 40) });
+    else remember(s.entries);
+    done(s);
+  });
+}
+
+function sendOlder(id) {
+  fetchEntries('before=' + id + '&limit=' + PAGE, function (s) {
+    if (s) sendPage(s.entries, MODE_OLDER, s.more);
+    else sendPage([], MODE_OLDER, true); // nothing came; the watch tries again later
+  });
+}
+
+// The page just above `id`. The server answers newest first, so ask for everything newer (up to
+// 200) and take the oldest of it; further up than that, ids are close to consecutive.
+function sendNewer(id) {
+  fetchEntries('after=' + id + '&limit=200', function (s) {
+    if (!s) return sendPage([], MODE_NEWER, true);
+    if (!s.more) {
+      var all = s.entries || [];
+      return sendPage(all.slice(Math.max(0, all.length - PAGE)), MODE_NEWER, all.length > PAGE);
+    }
+    fetchEntries('after=' + id + '&before=' + (id + PAGE + 1) + '&limit=' + PAGE, function (w) {
+      sendPage(w ? w.entries : [], MODE_NEWER, true);
+    });
+  });
+}
+
+function sendDetail(id) {
+  function send(e) {
+    enqueue({ DetailId: id, Detail: e ? clip(entryDetail(e), detailLimit(), true) : 'Couldn\'t load this one.' });
+  }
+  if (entriesById[id]) return send(entriesById[id]);
+  fetchEntries('before=' + (id + 1) + '&limit=1', function (s) {
+    var e = s && s.entries && s.entries[0];
+    send(e && e.id === id ? e : null);
+  });
 }
 
 // ---- Talking to Index2SP ----------------------------------------------------------------------
@@ -277,7 +386,7 @@ function errorFrom(status, body) {
 }
 
 function poll() {
-  request('GET', '/data?limit=' + MAX_ENTRIES, null, function (status, body) {
+  request('GET', '/data?limit=' + PAGE, null, function (status, body) {
     var s = null;
     if (status === 200) { try { s = JSON.parse(body); } catch (e) { } }
     if (s) return onSnapshot(s);
@@ -335,7 +444,7 @@ function connect() {
   try {
     var address = pageUrl.replace(/^http/i, 'ws') + wsPath;
     if (/^wss?:\/\/[^\/]+$/i.test(address)) address += '/';
-    ws = new WebSocket(address + '?limit=' + MAX_ENTRIES);
+    ws = new WebSocket(address + '?limit=' + PAGE);
   } catch (e) {
     wsFailures++;
     scheduleRetry();
@@ -383,6 +492,9 @@ Pebble.addEventListener('ready', function () {
 Pebble.addEventListener('appmessage', function (e) {
   var p = e.payload || {};
   if (!p.Action || !pageUrl) return;
+  if (p.Action === 'older') return sendOlder(p.EntryId);
+  if (p.Action === 'newer') return sendNewer(p.EntryId);
+  if (p.Action === 'detail') return sendDetail(p.EntryId);
   request('POST', '/data', { action: p.Action, id: p.TimerId }, function (status, body) {
     if (status !== 200) {
       resendLast(clip(errorFrom(status, body), 40));

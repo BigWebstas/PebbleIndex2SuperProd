@@ -30,7 +30,12 @@
       "Status",
       "Action",
       "TimerId",
-      "Theme"
+      "Theme",
+      "EntryId",
+      "Mode",
+      "More",
+      "Detail",
+      "DetailId"
     ],
     "resources": {
       "media": [
