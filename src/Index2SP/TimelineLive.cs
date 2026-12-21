@@ -100,6 +100,7 @@ internal static class TimelineLive
                     await Task.Delay(TimeSpan.FromSeconds(1), aborted);
                 }
                 await CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, given is null ? "no password" : "wrong password");
+                await AwaitPeerCloseAsync(socket);
                 return;
             }
             password = given;
@@ -122,6 +123,7 @@ internal static class TimelineLive
                 if (!config.Timeline.IsServed || !WebhookServer.FixedTimeEquals(password, config.Timeline.Password))
                 {
                     await CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, "timeline settings changed");
+                    await Task.WhenAny(reader, Task.Delay(CloseWait)); // the reader ends on the client's close
                     return;
                 }
 
@@ -201,6 +203,23 @@ internal static class TimelineLive
 
     private static Task SendAsync(WebSocket socket, object message, CancellationToken token) =>
         socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(message, Json), WebSocketMessageType.Text, endOfMessage: true, token);
+
+    /// <summary>How long a close waits for the client's reply. Returning sooner tears the connection
+    /// down, and the client can lose the close message (and its reason) on the way.</summary>
+    private static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>Reads until the client answers a close, for when nothing else is reading.</summary>
+    private static async Task AwaitPeerCloseAsync(WebSocket socket)
+    {
+        using var timeout = new CancellationTokenSource(CloseWait);
+        var buffer = new byte[256];
+        try
+        {
+            while (socket.State == WebSocketState.CloseSent)
+                if ((await socket.ReceiveAsync(buffer, timeout.Token)).MessageType == WebSocketMessageType.Close) break;
+        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or IOException) { }
+    }
 
     private static async Task CloseAsync(WebSocket socket, WebSocketCloseStatus status, string reason)
     {
