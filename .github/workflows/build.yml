@@ -108,8 +108,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  pebble:
+    needs: [version]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - name: Install pebble-tool and the Pebble SDK
+        run: |
+          uv tool install pebble-tool
+          pebble sdk install latest
+      # The watch only shows major.minor, so x.y.z becomes x.y.0.
+      - name: Build the watch app
+        run: |
+          v='${{ needs.version.outputs.version }}'
+          IFS=. read -r major minor _ <<< "${v%%-*}"
+          sed -i -E "0,/\"version\": *\"[^\"]*\"/s//\"version\": \"$major.$minor.0\"/" pebble/package.json
+          grep -m1 '"version"' pebble/package.json
+          cd pebble && pebble build
+          mkdir -p ../dist && cp build/pebble.pbw "../dist/Index2SP-watch-$v.pbw"
+      - uses: actions/upload-artifact@v7
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: pebble-${{ needs.version.outputs.version }}
+          path: dist/*.pbw
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [version, windows, linux]
+    needs: [version, windows, linux, pebble]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

@@ -29,6 +29,12 @@ watch, so the phone only sends something when a timer or the timeline changes.
    serves the page at its root) and the password. The app works out which it is. The password is kept in
    the phone app's storage for this app.
 
+## Install
+
+Each [release](https://github.com/BigWebstas/PebbleIndex2SuperProd/releases/latest) has the watch
+app as `Index2SP-watch-<version>.pbw`. Open it on the phone with the Pebble app, or install it with
+`pebble install --phone <phone IP> Index2SP-watch-<version>.pbw`.
+
 ## Build
 
 With the [Pebble SDK](https://developer.repebble.com/sdk/):
