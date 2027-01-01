@@ -431,6 +431,7 @@ public sealed class TrayController : IDisposable
             WhisperAsrLanguages.Select(l => (l.Code, l.Name)).Prepend(("", "Auto-detect")), (id, _) => SetWhisperAsrLanguage(id)));
         list.Add(Toggle("timers.enabled", "Timers", "Enabled", _config.Timers.Enabled,
             () => { _config.Timers.Enabled = !_config.Timers.Enabled; SaveConfig($"Timers {(_config.Timers.Enabled ? "enabled" : "disabled")}"); }));
+        list.Add(Toggle("timeline.recordings", "Timeline", "Keep recordings", _config.Timeline.KeepRecordings, ToggleKeepRecordings));
         return list;
     }
 
@@ -1511,8 +1512,21 @@ public sealed class TrayController : IDisposable
         {
             m.Add(Disabled("Page is off until it's enabled and has a password"));
         }
+        var recordings = new NativeMenuItem("Keep recordings")
+        {
+            ToggleType = NativeMenuItemToggleType.CheckBox,
+            IsChecked = cfg.KeepRecordings,
+        };
+        recordings.Click += (_, _) => ToggleKeepRecordings();
+        m.Add(recordings);
         m.Add(Disabled($"Keeps {cfg.RetentionDays} days of webhooks and what they did"));
         return m;
+    }
+
+    private void ToggleKeepRecordings()
+    {
+        _config.Timeline.KeepRecordings = !_config.Timeline.KeepRecordings;
+        SaveConfig($"Keeping recordings {(_config.Timeline.KeepRecordings ? "enabled" : "disabled")}");
     }
 
     private async Task SetTimelinePasswordAsync()

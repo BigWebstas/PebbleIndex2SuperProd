@@ -35,15 +35,19 @@ internal static class TimelineSite
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
             var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
             ctx.Response.Headers.ContentSecurityPolicy =
-                $"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; " +
+                $"default-src 'none'; style-src 'nonce-{nonce}'; script-src 'nonce-{nonce}'; connect-src 'self'; img-src data:; media-src blob:; " +
                 "base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
             return Results.Content(Page.Value.Replace("{{nonce}}", nonce), "text/html; charset=utf-8");
         }));
 
-        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit, string? view, string? since) =>
+        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit, string? view, string? since, long? id) =>
         {
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
             if (view == "settings") return await SettingsAsync(server);
+            if (view == "recording")
+                return server.Timeline?.FindRecording(id ?? 0) is { } recording
+                    ? Results.File(recording.Path, recording.MediaType)
+                    : Fail(StatusCodes.Status404NotFound, "That recording is gone.");
             if (view == "wait") return await WaitAsync(ctx, server, since);
             var changes = ChangesOf(server); // before the query, so a change during it isn't missed
             var (entries, more) = server.Timeline is { } s

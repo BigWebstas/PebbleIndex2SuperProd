@@ -17,7 +17,7 @@ public sealed record PebblePayload
     /// <summary>Device identifier, e.g. "ring". Always present.</summary>
     public string? Client { get; init; }
 
-    /// <summary>True when an "audio" file part was included (we don't persist it, just note it).</summary>
+    /// <summary>True when an "audio" file part was included (only the timeline may keep it).</summary>
     public bool HasAudio { get; init; }
 
     /// <summary>Size in bytes from the X-Audio-Size header, when present.</summary>

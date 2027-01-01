@@ -167,6 +167,13 @@ fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
 .chip:has(:checked)::before{content:"";width:6px;height:11px;margin:-3px 2px 0 4px;border:solid;border-width:0 2px 2px 0;transform:rotate(45deg)}
 .chip:has(:focus-visible){outline:3px solid var(--secondary);outline-offset:2px}
 
+/* Play button on a note with a recording */
+.play{margin-top:8px;border-color:transparent;background:var(--secondary-container);color:var(--on-secondary-container);font-family:inherit;font-variant-numeric:tabular-nums}
+.play:hover{background:color-mix(in srgb,currentColor 8%,var(--secondary-container))}
+.play::before{content:"";width:10px;height:12px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
+.play.on::before{clip-path:polygon(0 0,35% 0,35% 100%,65% 100%,65% 0,100% 0,100% 100%,0 100%)}
+.play.broken{background:var(--error-container);color:var(--on-error-container)}
+
 /* Timeline: a segmented list per day */
 #list ol{display:grid;gap:2px}
 .entry{display:grid;grid-template-columns:7em minmax(0,1fr);background:var(--surface-container);padding:16px;border-radius:4px}
@@ -572,6 +579,47 @@ function showHealth(page) {   // null when Index2SP itself can't be reached
   $('icon').href = 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
 
+// ---- Recordings: one player for the page, so a redrawn list doesn't cut it off ----
+
+const player = new Audio();
+let chosen, playState = '';   // the entry it's for, and 'loading' or 'broken' when it can't play yet
+const length = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function showPlay(button) {
+  const mine = Number(button.dataset.id) === chosen, state = mine ? playState : '';
+  const on = mine && !state && !player.paused, started = mine && !state && !player.ended && (on || player.currentTime > 0);
+  const verb = on ? 'Pause' : started ? 'Resume' : 'Play recording';
+  const text = state === 'loading' ? 'Loading…' : state === 'broken' ? 'Can’t play this. Try again' : !started ? verb
+    : `${verb} ${length(player.currentTime)}` + (Number.isFinite(player.duration) ? ` / ${length(player.duration)}` : '');
+  if (button.textContent !== text) button.textContent = text;
+  button.className = 'chip play' + (on ? ' on' : state === 'broken' ? ' broken' : '');
+  button.setAttribute('aria-label', state ? text : started ? `${verb} recording` : verb);
+}
+const showPlays = () => document.querySelectorAll('.play').forEach(showPlay);
+for (const event of ['play', 'pause', 'ended', 'timeupdate', 'loadedmetadata']) player.addEventListener(event, showPlays);
+async function listen(id) {
+  if (chosen === id && playState === 'loading') return;
+  try {
+    if (chosen !== id || playState === 'broken') {
+      player.pause();
+      chosen = id;
+      playState = 'loading';
+      showPlays();
+      const res = await fetch(url + '?' + new URLSearchParams({view: 'recording', id}));
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const audio = await res.blob();
+      if (chosen !== id) return;   // another one was picked meanwhile
+      URL.revokeObjectURL(player.src);
+      player.src = URL.createObjectURL(audio);
+      playState = '';
+    } else if (!player.paused) return player.pause();
+    await player.play();
+  } catch (e) {
+    // Interrupted by another press, or the browser wants one more press first: neither is a fault.
+    if (chosen === id && e.name !== 'AbortError' && e.name !== 'NotAllowedError') playState = 'broken';
+    showPlays();
+  }
+}
+
 // ---- Timeline ----
 
 let entries = [], more = false, request = 0, revision, seen = '';
@@ -584,6 +632,14 @@ function row(e) {
   time.title = at.toLocaleString();
   body.append(e.rejected ? make('p', 'said', 'Webhook rejected' + (e.rejected > 1 ? ` ${e.rejected} times` : ''))
     : e.transcription ? make('p', 'said', e.transcription) : make('p', 'said none', e.hasAudio ? 'Audio without a transcription' : 'Nothing was said'));
+  if (e.recording) {
+    const play = make('button');
+    play.type = 'button';
+    play.dataset.id = e.id;
+    play.addEventListener('click', () => listen(e.id));
+    showPlay(play);
+    body.append(play);
+  }
   const done = make('ul', 'done-list');
   for (const a of e.actions) {
     const item = make('li', a.state);

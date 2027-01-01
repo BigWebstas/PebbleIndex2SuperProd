@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http;
 
 namespace Index2SP;
 
@@ -26,6 +27,8 @@ public sealed class TimelineEntry
     public string? Transcription { get; set; }
     public bool HasAudio { get; set; }
     public long? AudioBytes { get; set; }
+    /// <summary>File name of the kept recording, in the store's recordings folder.</summary>
+    public string? Recording { get; set; }
     public double? Latitude { get; set; }
     public double? Longitude { get; set; }
     /// <summary>The Home Assistant zone it was recorded in, as named at the time.</summary>
@@ -79,6 +82,7 @@ public sealed class TimelineStore
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly string _path;
+    private readonly string _recordings;
     private readonly Logger _log;
     private readonly object _gate = new();
     private readonly List<TimelineEntry> _entries = new();   // oldest first
@@ -104,12 +108,67 @@ public sealed class TimelineStore
     public TimelineStore(string stateDir, Logger log)
     {
         _path = Path.Combine(stateDir, "timeline.jsonl");
+        _recordings = Path.Combine(stateDir, "recordings");
         _log = log;
         Load();
     }
 
+    /// <summary>Keeps a recording for as long as the entry it's then named in. Returns its file name,
+    /// or null when it couldn't be saved; never throws, as the note matters more.</summary>
+    public async Task<string?> SaveRecordingAsync(IFormFile audio)
+    {
+        if (audio.Length == 0) return null;
+        try
+        {
+            using var bytes = new MemoryStream();
+            await audio.CopyToAsync(bytes);
+            // Only the type comes from the sender, and only one of a few known ones.
+            var type = Path.GetExtension(WhisperAsrClient.DetectAudioMetadata(bytes.GetBuffer().AsSpan(0, (int)bytes.Length), audio.FileName).FileName);
+            var name = $"{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}{type.ToLowerInvariant()}";
+            Directory.CreateDirectory(_recordings);
+            await File.WriteAllBytesAsync(Path.Combine(_recordings, name), bytes.ToArray());
+            return name;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log.Warn($"Could not keep a recording: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>The path and media type of an entry's recording, or null when there isn't one.</summary>
+    public (string Path, string MediaType)? FindRecording(long id)
+    {
+        string? name;
+        lock (_gate) name = _entries.Find(e => e.Id == id)?.Recording;
+        if (string.IsNullOrEmpty(name) || name != Path.GetFileName(name)) return null;
+        var path = Path.Combine(_recordings, name);
+        if (!File.Exists(path)) return null;
+        var type = WhisperAsrClient.DetectAudioMetadata(default, name).MediaType;
+        return (path, type == "audio/m4a" ? "audio/mp4" : type); // browsers only know the registered name
+    }
+
+    private void DeleteRecordings(List<string> names)
+    {
+        foreach (var name in names.Where(n => n == Path.GetFileName(n)))
+        {
+            try { File.Delete(Path.Combine(_recordings, name)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _log.Warn($"Could not delete an old recording: {ex.Message}");
+            }
+        }
+    }
+
     public void Add(TimelineEntry entry, int retentionDays)
     {
+        var expired = new List<string>();
+        bool Expire(TimelineEntry e)
+        {
+            if (e.Recording is { Length: > 0 } name) expired.Add(name);
+            return true;
+        }
+
         lock (_gate)
         {
             entry.Id = ++_lastId;
@@ -119,18 +178,20 @@ public sealed class TimelineStore
                 var cutoff = DateTimeOffset.UtcNow - TimeSpan.FromDays(retentionDays);
                 // Trimmed in batches, so a full history isn't rewritten for every webhook.
                 var excess = _entries.Count > MaxEntries + 500 ? _entries.Count - MaxEntries : 0;
-                var removed = _entries.RemoveAll(e => e.At < cutoff);
+                var removed = _entries.RemoveAll(e => e.At < cutoff && Expire(e));
                 if (entry.Rejected > 0 && _entries.Count(e => e.Rejected > 0) is var rejected && rejected > MaxRejected + 50)
                 {
                     var surplus = _entries.Where(e => e.Rejected > 0).Take(rejected - MaxRejected).ToHashSet();
                     removed += _entries.RemoveAll(surplus.Contains);
                 }
                 excess = Math.Min(Math.Max(0, excess - removed), _entries.Count);
+                _entries.Take(excess).ToList().ForEach(e => Expire(e));
                 _entries.RemoveRange(0, excess);
 
                 if (removed + excess > 0)
                 {
                     Rewrite();
+                    DeleteRecordings(expired);
                 }
                 else
                 {

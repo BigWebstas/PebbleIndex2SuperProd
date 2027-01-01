@@ -192,6 +192,9 @@ public sealed class AppConfig
         /// <summary>Days of history to keep. Clamped 1–3650.</summary>
         public int RetentionDays { get; set; } = 90;
 
+        /// <summary>Keep the audio of notes that came with it, so the page can play it. Deleted with its entry.</summary>
+        public bool KeepRecordings { get; set; } = true;
+
         [JsonIgnore]
         public bool IsServed => Enabled && Password is { Length: >= MinPasswordLength };
     }

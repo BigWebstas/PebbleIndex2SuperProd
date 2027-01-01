@@ -47,6 +47,47 @@ public class TimelineTests : IDisposable
     }
 
     [Theory]
+    [InlineData("../../note.m4a", "audio/mp4")]
+    [InlineData("note.wav", "audio/wav")]
+    [InlineData("note.html", "audio/mp4")]   // never served as anything but audio
+    public async Task A_recording_is_kept_and_played_only_for_the_signed_in_page(string fileName, string type)
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        await site.PostAsync("status", audio: ([1, 2, 3], fileName));
+        await site.PostAsync("status");
+
+        var entries = (await site.EntriesAsync()).EnumerateArray().ToList();
+        Assert.Equal(JsonValueKind.Null, entries[0].GetProperty("recording").ValueKind);
+        Assert.Equal(Path.GetFileName(Assert.Single(Directory.GetFiles(Path.Combine(_dir, "recordings")))), entries[1].GetProperty("recording").GetString());
+        string Address(int entry) => $"/timeline/data?view=recording&id={entries[entry].GetProperty("id").GetInt64()}";
+
+        var reply = await site.GetAsync(Address(1), Password);
+        Assert.Equal(type, reply.Content.Headers.ContentType!.MediaType);
+        Assert.Equal(new byte[] { 1, 2, 3 }, await reply.Content.ReadAsByteArrayAsync());
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.GetAsync(Address(1), null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await site.GetAsync(Address(0), Password)).StatusCode);
+
+        site.Config.Timeline.KeepRecordings = false;
+        await site.PostAsync("status", audio: ([1, 2, 3], fileName));
+        Assert.Single(Directory.GetFiles(Path.Combine(_dir, "recordings")));
+    }
+
+    [Fact]
+    public void A_recording_is_deleted_with_its_entry_and_no_other()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_dir, "recordings")).FullName;
+        foreach (var name in new[] { "old.m4a", "new.m4a", "other.txt" }) File.WriteAllText(Path.Combine(folder, name), "x");
+        var store = new TimelineStore(_dir, new Logger());
+        var old = Entry("old", DateTimeOffset.UtcNow.AddDays(-10));
+        old.Recording = "old.m4a";
+        store.Add(old, 90);
+        var recent = Entry("new");
+        recent.Recording = "new.m4a";
+        store.Add(recent, 7);
+        Assert.Equal(new[] { "new.m4a", "other.txt" }, Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+    }
+
+    [Theory]
     [InlineData(false, Password)]
     [InlineData(true, "")]
     [InlineData(true, "short")]
@@ -489,7 +530,7 @@ public class TimelineTests : IDisposable
             return http.SendAsync(request);
         }
 
-        public Task PostAsync(string transcription, string? token = null)
+        public Task PostAsync(string transcription, string? token = null, (byte[] Bytes, string FileName)? audio = null)
         {
             var request = new HttpRequestMessage(HttpMethod.Post, "/pebble")
             {
@@ -498,6 +539,7 @@ public class TimelineTests : IDisposable
                     { new StringContent(transcription), "transcription" }, { new StringContent("ring"), "client" },
                 },
             };
+            if (audio is { } file) ((MultipartFormDataContent)request.Content).Add(new ByteArrayContent(file.Bytes), "audio", file.FileName);
             request.Headers.Add("X-Forwarded-For", "198.51.100.1, 203.0.113.9:4711");
             if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return http.SendAsync(request);

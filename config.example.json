@@ -120,7 +120,8 @@
   "timeline": {
     "enabled": false,
     "password": "",
-    "retentionDays": 90
+    "retentionDays": 90,
+    "keepRecordings": true
   },
   "telegram": {
     "enabled": false,

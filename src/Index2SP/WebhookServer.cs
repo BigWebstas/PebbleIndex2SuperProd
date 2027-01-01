@@ -453,6 +453,7 @@ public sealed class WebhookServer : IAsyncDisposable
             _entry.Value = null;
             entry.DurationMs = (long)(DateTimeOffset.UtcNow - entry.At).TotalMilliseconds;
             entry.Place = await place;
+            if (audioFile is not null && _config.Timeline.KeepRecordings) entry.Recording = await timeline.SaveRecordingAsync(audioFile);
             timeline.Add(entry, _config.Timeline.RetentionDays);
         }
     }
