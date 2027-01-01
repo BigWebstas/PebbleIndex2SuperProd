@@ -145,7 +145,8 @@ Two setups need an extra step first:
   `timeline.jsonl` beside `config.json`.
   When Pebble sends the audio with a note, the recording is kept too and gets a play button. The
   files are in `recordings/` beside `config.json` and are deleted with their entry; turn off
-  **Keep recordings** to stop saving new ones.
+  **Keep recordings** to stop saving new ones. **Delete** on an entry removes its recording, or the
+  whole entry; tasks, messages and anything else it led to stay as they are.
   For a live view elsewhere (a watch app, a script), open the page's own address as a WebSocket
   (`/timeline/live` works too):
   it sends `{"type":"snapshot", …}`, in the same shape as `/timeline/data` with the 10 newest

@@ -63,6 +63,13 @@ public sealed class TimelineEntry
         return copy;
     }
 
+    internal TimelineEntry WithoutRecording()
+    {
+        var copy = (TimelineEntry)MemberwiseClone();
+        copy.Recording = null;
+        return copy;
+    }
+
     [JsonIgnore]
     public bool HasFailure => Failed || Actions.Any(a => a.State == "failed");
 }
@@ -98,6 +105,35 @@ public sealed class TimelineStore
     private long _changes;
     /// <summary>How many times <see cref="Changed"/> was raised, so a page can tell whether it missed one.</summary>
     public long Changes => Interlocked.Read(ref _changes);
+
+    /// <summary>The shortest time between two announcements of repeated rejections. Anyone can send
+    /// those at any rate, and each announcement makes every open page reload.</summary>
+    internal TimeSpan RejectedPause { get; set; } = TimeSpan.FromSeconds(5);
+    private long? _rejectedRaisedAt;
+    private bool _rejectedWaiting;
+
+    /// <summary>Announces a rejection now, or at the end of the pause together with any others. Called inside the lock.</summary>
+    private void RaiseRejected()
+    {
+        if (_rejectedWaiting) return;
+        var left = _rejectedRaisedAt is { } at ? RejectedPause - TimeSpan.FromMilliseconds(Environment.TickCount64 - at) : TimeSpan.Zero;
+        if (left <= TimeSpan.Zero)
+        {
+            _rejectedRaisedAt = Environment.TickCount64;
+            RaiseChanged();
+            return;
+        }
+        _rejectedWaiting = true;
+        _ = Task.Delay(left).ContinueWith(_ =>
+        {
+            lock (_gate)
+            {
+                _rejectedWaiting = false;
+                _rejectedRaisedAt = Environment.TickCount64;
+                RaiseChanged();
+            }
+        }, TaskScheduler.Default);
+    }
 
     private void RaiseChanged()
     {
@@ -146,6 +182,35 @@ public sealed class TimelineStore
         if (!File.Exists(path)) return null;
         var type = WhisperAsrClient.DetectAudioMetadata(default, name).MediaType;
         return (path, type == "audio/m4a" ? "audio/mp4" : type); // browsers only know the registered name
+    }
+
+    /// <summary>Deletes an entry and its recording, or only the recording. False when there's nothing to
+    /// delete; throws when the files can't be changed, so nobody is told something is gone when it isn't.</summary>
+    public bool Delete(long id, bool recordingOnly)
+    {
+        lock (_gate)
+        {
+            var at = _entries.FindIndex(e => e.Id == id);
+            if (at < 0) return false;
+            var entry = _entries[at];
+            if (recordingOnly && entry.Recording is null) return false;
+
+            if (entry.Recording is { Length: > 0 } name && name == Path.GetFileName(name) && Path.Combine(_recordings, name) is var path && File.Exists(path))
+                File.Delete(path);
+
+            if (recordingOnly) _entries[at] = entry.WithoutRecording();
+            else _entries.RemoveAt(at);
+            try { Rewrite(); }
+            catch
+            {
+                if (recordingOnly) _entries[at] = entry;
+                else _entries.Insert(at, entry);
+                throw;
+            }
+            Revision++;
+            RaiseChanged();
+            return true;
+        }
     }
 
     private void DeleteRecordings(List<string> names)
@@ -202,7 +267,8 @@ public sealed class TimelineStore
             {
                 _log.Warn($"Could not save timeline entry: {ex.Message}");
             }
-            RaiseChanged();
+            if (entry.Rejected > 0) RaiseRejected();
+            else RaiseChanged();
         }
     }
 
@@ -226,7 +292,7 @@ public sealed class TimelineStore
             entry.Rejected = _entries[at].Rejected + 1;
             _entries[at] = entry;
             Revision++;
-            RaiseChanged();
+            RaiseRejected();
             // Saved at 2, 4, 8… so a flood costs a handful of writes; loading keeps the last line per id.
             if (!System.Numerics.BitOperations.IsPow2(entry.Rejected)) return;
             try { File.AppendAllText(_path, JsonSerializer.Serialize(entry, Json) + "\n"); }

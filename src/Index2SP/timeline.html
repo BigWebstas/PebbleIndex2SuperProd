@@ -176,11 +176,15 @@ fieldset{border:0;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:8px}
 
 /* Timeline: a segmented list per day */
 #list ol{display:grid;gap:2px}
-.entry{display:grid;grid-template-columns:7em minmax(0,1fr);background:var(--surface-container);padding:16px;border-radius:4px}
+.entry{position:relative;display:grid;grid-template-columns:7em minmax(0,1fr);background:var(--surface-container);padding:16px;border-radius:4px}
 .entry:first-child{border-start-start-radius:20px;border-start-end-radius:20px}
 .entry:last-child{border-end-start-radius:20px;border-end-end-radius:20px}
 time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;color:var(--on-surface-variant);font-variant-numeric:tabular-nums}
-.said{margin:0;overflow-wrap:anywhere;letter-spacing:.15px;font-weight:500}
+.delete{position:absolute;top:12px;inset-inline-end:8px;height:32px;padding-inline:12px;border:0;border-radius:16px;background:none;color:var(--on-surface-variant);font:inherit;font-size:12px;line-height:16px;letter-spacing:.4px;cursor:pointer}
+.delete:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.choices{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:12px}
+.choices p{flex:1 1 100%;margin:0;font-size:14px;line-height:20px;color:var(--error)}
+.said{padding-inline-end:56px;margin:0;overflow-wrap:anywhere;letter-spacing:.15px;font-weight:500}
 .none{color:var(--on-surface-variant);font-weight:400}
 .done-list{margin-top:8px;font-size:14px;line-height:20px;letter-spacing:.25px}
 .done-list li{display:grid;grid-template-columns:8.5em minmax(0,1fr);padding-block:2px}
@@ -620,6 +624,51 @@ async function listen(id) {
   }
 }
 
+// ---- Deleting: the first press asks what should go, the second does it ----
+
+let deleting, deleteError = '';   // the entry being asked about, kept here so a redrawn list still asks
+function ask(id) {
+  const from = deleting;
+  deleting = id;
+  deleteError = '';
+  draw();
+  document.querySelector(id === undefined ? `.delete[data-id="${from}"]` : '.keep')?.focus();
+}
+function deleteParts(e) {
+  const open = make('button', 'delete', 'Delete');
+  open.type = 'button';
+  open.dataset.id = e.id;
+  open.setAttribute('aria-label', `Delete ${e.rejected ? 'rejected webhook' : e.transcription || 'note'}`);
+  open.addEventListener('click', () => ask(deleting === e.id ? undefined : e.id));
+  if (deleting !== e.id) return [open];
+  const choices = make('div', 'choices');
+  const choice = (text, cls, press) => {
+    const button = make('button', 'button ' + cls, text);
+    button.type = 'button';
+    button.addEventListener('click', press);
+    choices.append(button);
+  };
+  if (e.recording) choice('Delete recording', 'danger', () => remove(e.id, true));
+  choice('Delete from timeline', 'danger', () => remove(e.id, false));
+  choice('Keep', 'keep', () => ask());
+  if (deleteError) {
+    const why = make('p', '', deleteError);
+    why.setAttribute('role', 'alert');
+    choices.append(why);
+  }
+  return [open, choices];
+}
+async function remove(id, recordingOnly) {
+  document.querySelectorAll('.choices button').forEach(b => b.disabled = true);
+  try {
+    await post({action: recordingOnly ? 'delete-recording' : 'delete', id: String(id)});
+    if (chosen === id) { player.pause(); chosen = undefined; }
+    entries = recordingOnly ? entries.map(e => e.id === id ? {...e, recording: null} : e) : entries.filter(e => e.id !== id);
+    if (deleting === id) deleting = undefined;
+  } catch (e) { if (deleting === id) deleteError = e.message; }
+  draw();
+}
+
 // ---- Timeline ----
 
 let entries = [], more = false, request = 0, revision, seen = '';
@@ -627,6 +676,7 @@ let entries = [], more = false, request = 0, revision, seen = '';
 function row(e) {
   const at = new Date(e.at), li = make('li', 'entry'), body = make('div');
   const time = make('time');
+  const addDelete = () => { const [open, choices] = deleteParts(e); li.append(open); if (choices) body.append(choices); };
   time.append(make('span', '', clock(at)), make('span', '', shortDay(at)));
   time.dateTime = e.at;
   time.title = at.toLocaleString();
@@ -663,6 +713,7 @@ function row(e) {
   if (e.rejected) {
     if (e.rejected > 1) body.append(make('p', 'meta', `Most recent: ${shortDay(new Date(e.lastAt))}, ${clock(new Date(e.lastAt))}`));
     li.append(time, body);
+    addDelete();
     return li;
   }
   const meta = [`${e.client ? `From ${e.client}, handled` : 'Handled'} in ${(e.durationMs / 1000).toFixed(1)} s`];
@@ -683,6 +734,7 @@ function row(e) {
     body.append(place);
   }
   li.append(time, body);
+  addDelete();
   return li;
 }
 

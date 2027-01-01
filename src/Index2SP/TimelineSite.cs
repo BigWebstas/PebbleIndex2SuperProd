@@ -77,6 +77,23 @@ internal static class TimelineSite
                 return await SettingsAsync(server);
             }
 
+            if (request?.Action is "delete" or "delete-recording")
+            {
+                var recordingOnly = request.Action == "delete-recording";
+                try
+                {
+                    if (!long.TryParse(request.Id, out var entry) || server.Timeline?.Delete(entry, recordingOnly) != true)
+                        return Fail(StatusCodes.Status404NotFound, "That has already been deleted.");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    log.Warn($"Timeline: could not delete entry {request.Id}: {ex.Message}");
+                    return Fail(StatusCodes.Status500InternalServerError, "Couldn’t delete it from the disk. Try again.");
+                }
+                log.Info($"Timeline: {(recordingOnly ? "recording of entry" : "entry")} {request.Id} deleted from {ctx.Connection.RemoteIpAddress}");
+                return Results.Json(new { ok = true });
+            }
+
             if (!TimersOn(config, server)) return Fail(StatusCodes.Status409Conflict, "Timers are turned off in the tray.");
             var timers = server.Timers!;
             switch (request?.Action)

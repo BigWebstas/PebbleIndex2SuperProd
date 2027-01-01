@@ -73,6 +73,49 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task Entries_and_recordings_are_deleted_only_by_the_signed_in_page()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);   // timers are off, which mustn't matter
+        await site.PostAsync("status", audio: ([1, 2, 3], "a.m4a"));
+        await site.PostAsync("status", audio: ([1, 2, 3], "b.m4a"));
+        string[] Files() => Directory.GetFiles(Path.Combine(_dir, "recordings"));
+        var ids = (await site.EntriesAsync()).EnumerateArray().Select(e => e.GetProperty("id").GetInt64()).ToList();
+        string Delete(long id, string action = "delete") => $$"""{"action":"{{action}}","id":"{{id}}"}""";
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.ActAsync(Delete(ids[0]), password: null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await site.ActAsync(Delete(ids[0]), fromPage: false)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await site.ActAsync(Delete(999))).StatusCode);
+        Assert.Equal(2, Files().Length);
+
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync(Delete(ids[0], "delete-recording"))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await site.ActAsync(Delete(ids[0], "delete-recording"))).StatusCode);
+        Assert.Single(Files());
+        Assert.Equal(HttpStatusCode.OK, (await site.ActAsync(Delete(ids[1]))).StatusCode);
+        Assert.Empty(Files());
+
+        foreach (var store in new[] { site.Store, new TimelineStore(_dir, new Logger()) })
+        {
+            var left = Assert.Single(store.Query(null, null, null, null, 9).Entries);
+            Assert.Equal(ids[0], left.Id);
+            Assert.Null(left.Recording);
+        }
+    }
+
+    [Fact]
+    public async Task A_flood_of_rejected_webhooks_is_announced_now_and_then()
+    {
+        var store = new TimelineStore(_dir, new Logger()) { RejectedPause = TimeSpan.FromSeconds(1) };
+        for (var i = 0; i < 50; i++) store.AddRejected("Wrong token", 90, DateTimeOffset.UtcNow);
+        Assert.Equal(1, store.Changes);
+        store.Add(Entry("buy milk"), 90);   // a real note never waits
+        Assert.Equal(2, store.Changes);
+        for (var i = 0; i < 100 && store.Changes < 3; i++) await Task.Delay(50);
+        await Task.Delay(200);
+        Assert.Equal(3, store.Changes);   // the rest, once, so the count shown ends up right
+        Assert.Equal(50, store.Query(null, "rejected", null, null, 9).Entries[0].Rejected);
+    }
+
+    [Fact]
     public void A_recording_is_deleted_with_its_entry_and_no_other()
     {
         var folder = Directory.CreateDirectory(Path.Combine(_dir, "recordings")).FullName;
