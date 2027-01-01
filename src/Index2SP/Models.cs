@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace Index2SP;
 
 /// <summary>
-/// The fields Pebble Index 01 sends in its multipart/form-data webhook.
+/// The fields Pebble Index 01 sends in its webhook (read by <see cref="WebhookBody"/>).
 /// See https://help.repebble.com/en/articles/15724406
 /// </summary>
 public sealed record PebblePayload
@@ -22,6 +22,17 @@ public sealed record PebblePayload
 
     /// <summary>Size in bytes from the X-Audio-Size header, when present.</summary>
     public long? AudioSizeBytes { get; init; }
+
+    /// <summary>Where the phone was, rounded by it to about 100 m. Only sent with "Include location"
+    /// on, and not when the phone has no recent fix. Set together with <see cref="Longitude"/>.</summary>
+    public double? Latitude { get; init; }
+
+    public double? Longitude { get; init; }
+
+    /// <summary>"51.507,-0.128", or null without a location.</summary>
+    [JsonIgnore]
+    public string? Coordinates => Latitude is { } lat && Longitude is { } lon
+        ? FormattableString.Invariant($"{lat},{lon}") : null;
 
     public DateTimeOffset? RecordedAt =>
         RecordedAtMs is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;

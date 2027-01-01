@@ -137,13 +137,12 @@ public class WebhookHmacTests
     }
 
     [Fact]
-    public void IsAuthorized_WithHmacSecret_AcceptsValidSignatureOnceThenRejectsReplay()
+    public void IsAuthorized_WithHmacSecret_AcceptsValidSignatureAndItsRetry()
     {
         var server = new WebhookServer(new AppConfig { HmacSecret = "hmac-key" }, new Logger(), null!, null!, null!);
         var body = Encoding.UTF8.GetBytes("payload");
         Assert.True(server.IsAuthorized(SignedRequest("hmac-key", body, "d-1"), body));
-        Assert.False(server.IsAuthorized(SignedRequest("hmac-key", body, "d-1"), body));
-        Assert.True(server.IsAuthorized(SignedRequest("hmac-key", body, "d-2"), body));
+        Assert.True(server.IsAuthorized(SignedRequest("hmac-key", body, "d-1"), body));
     }
 
     [Fact]

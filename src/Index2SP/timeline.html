@@ -166,6 +166,7 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 .failed .badge{background:var(--error-container);color:var(--on-error-container)}
 .queued .badge{background:var(--wait-container);color:var(--on-wait-container)}
 .meta{margin:8px 0 0;font-size:12px;line-height:16px;letter-spacing:.4px}
+.meta a{color:inherit}
 #note{padding:40px 16px;margin:0;color:var(--on-surface-variant)}
 #more{display:block;margin:24px auto 0}
 @media(max-width:600px){
@@ -579,6 +580,14 @@ function row(e) {
   // Only worth saying when the note arrived noticeably later than it was spoken.
   if (e.recordedAt && at - new Date(e.recordedAt) > 120000) meta.push(`recorded ${new Date(e.recordedAt).toLocaleString()}`);
   body.append(make('p', 'meta', meta.join(', ')));
+  if (e.latitude != null && e.longitude != null) {
+    const place = make('p', 'meta', 'Location '), map = make('a', '', `${e.latitude}, ${e.longitude}`);
+    map.href = `https://www.google.com/maps?q=${e.latitude},${e.longitude}`;
+    map.target = '_blank';
+    map.rel = 'noreferrer';
+    place.append(map);
+    body.append(place);
+  }
   li.append(time, body);
   return li;
 }

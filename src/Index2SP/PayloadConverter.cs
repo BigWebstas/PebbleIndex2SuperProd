@@ -73,6 +73,9 @@ public static class PayloadConverter
               .Append(")\n");
         }
 
+        if (payload.Coordinates is { } coordinates)
+            sb.Append("Location: https://www.google.com/maps?q=").Append(coordinates).Append('\n');
+
         if (!string.IsNullOrWhiteSpace(payload.Client))
             sb.Append("Client: ").Append(payload.Client!.Trim()).Append('\n');
 

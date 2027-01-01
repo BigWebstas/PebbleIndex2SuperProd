@@ -290,15 +290,16 @@ public sealed class AiTaskClassifier : IDisposable
     /// access of its own, so it falls back to Claude when a key is set for it, and skips search
     /// entirely otherwise — same as any other classify failure.
     /// </summary>
-    public Task<string?> RunWebSearchAsync(string query, int maxUses, CancellationToken ct = default) => _config.Provider switch
+    /// <param name="coordinates">Where the user is ("latitude,longitude"), when the phone sent it.</param>
+    public Task<string?> RunWebSearchAsync(string query, string? coordinates, int maxUses, CancellationToken ct = default) => _config.Provider switch
     {
-        "gemini" => RunWebSearchWithGeminiAsync(query, ct),
-        "openai" => RunWebSearchWithOpenAiAsync(query, ct),
-        "ollama" => RunWebSearchFallbackToClaudeAsync(query, maxUses, ct),
-        _ => RunWebSearchWithClaudeAsync(query, maxUses, ct),
+        "gemini" => RunWebSearchWithGeminiAsync(query, coordinates, ct),
+        "openai" => RunWebSearchWithOpenAiAsync(query, coordinates, ct),
+        "ollama" => RunWebSearchFallbackToClaudeAsync(query, coordinates, maxUses, ct),
+        _ => RunWebSearchWithClaudeAsync(query, coordinates, maxUses, ct),
     };
 
-    private async Task<string?> RunWebSearchWithClaudeAsync(string query, int maxUses, CancellationToken ct)
+    private async Task<string?> RunWebSearchWithClaudeAsync(string query, string? coordinates, int maxUses, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_config.ApiKey)) return null;
 
@@ -313,7 +314,7 @@ public sealed class AiTaskClassifier : IDisposable
             {
                 Model = _config.Model,
                 MaxTokens = 1024,
-                Messages = [new() { Role = Role.User, Content = SearchPrompt(query) }],
+                Messages = [new() { Role = Role.User, Content = SearchPrompt(query, coordinates) }],
                 Tools = [new WebSearchTool20260318
                 {
                     MaxUses = maxUses,
@@ -338,7 +339,7 @@ public sealed class AiTaskClassifier : IDisposable
 
     /// <summary>Google's "grounding with Google Search" — a real tool on the same generateContent
     /// endpoint classification already uses, just with tools: [{ google_search: {} }] added.</summary>
-    private async Task<string?> RunWebSearchWithGeminiAsync(string query, CancellationToken ct)
+    private async Task<string?> RunWebSearchWithGeminiAsync(string query, string? coordinates, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_config.GeminiApiKey)) return null;
 
@@ -346,7 +347,7 @@ public sealed class AiTaskClassifier : IDisposable
         var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
         var body = new
         {
-            contents = new[] { new { role = "user", parts = new[] { new { text = SearchPrompt(query) } } } },
+            contents = new[] { new { role = "user", parts = new[] { new { text = SearchPrompt(query, coordinates) } } } },
             tools = new[] { new { google_search = new { } } },
         };
 
@@ -391,7 +392,7 @@ public sealed class AiTaskClassifier : IDisposable
 
     /// <summary>OpenAI's web search lives only on the Responses API (POST /v1/responses) — a
     /// different endpoint and response shape than the Chat Completions API classification uses.</summary>
-    private async Task<string?> RunWebSearchWithOpenAiAsync(string query, CancellationToken ct)
+    private async Task<string?> RunWebSearchWithOpenAiAsync(string query, string? coordinates, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_config.OpenAiApiKey)) return null;
 
@@ -399,7 +400,7 @@ public sealed class AiTaskClassifier : IDisposable
         var body = new
         {
             model,
-            input = SearchPrompt(query),
+            input = SearchPrompt(query, coordinates),
             tools = new[] { new { type = "web_search" } },
         };
 
@@ -447,7 +448,7 @@ public sealed class AiTaskClassifier : IDisposable
 
     /// <summary>Ollama has no web access of its own — falls back to Claude when a key is set for
     /// it, regardless of Ollama being the selected classification provider; skips otherwise.</summary>
-    private Task<string?> RunWebSearchFallbackToClaudeAsync(string query, int maxUses, CancellationToken ct)
+    private Task<string?> RunWebSearchFallbackToClaudeAsync(string query, string? coordinates, int maxUses, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_config.ApiKey))
         {
@@ -455,11 +456,14 @@ public sealed class AiTaskClassifier : IDisposable
             return Task.FromResult<string?>(null);
         }
         _log.Info("Web search: Ollama can't search the web itself — falling back to Claude");
-        return RunWebSearchWithClaudeAsync(query, maxUses, ct);
+        return RunWebSearchWithClaudeAsync(query, coordinates, maxUses, ct);
     }
 
-    private static string SearchPrompt(string query) =>
-        $"Search the web and answer concisely (2-4 sentences, no markdown formatting): {query}";
+    internal static string SearchPrompt(string query, string? coordinates) =>
+        $"Search the web and answer concisely (2-4 sentences, no markdown formatting): {query}" +
+        (coordinates is null ? "" :
+            $"\n\nThe user is at about {coordinates} (latitude,longitude). Use this only if the answer depends on where " +
+            "they are (weather, places nearby) and they didn't name a place; otherwise ignore it. Never quote the coordinates.");
 
     private string? NoneIfBlank(string text, string query)
     {

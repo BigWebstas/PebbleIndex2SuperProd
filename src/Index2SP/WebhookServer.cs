@@ -247,7 +247,7 @@ public sealed class WebhookServer : IAsyncDisposable
         var remote = ctx.Connection.RemoteIpAddress?.ToString() ?? "?";
 
         // Lazy buffering: only buffer and copy request body into byte array if HMAC verification is actually needed.
-        // For unauthenticated or bearer-only requests, stream multipart form directly with zero extra body allocation.
+        // For unauthenticated or bearer-only requests, stream the body directly with zero extra body allocation.
         bool needsHmac = !string.IsNullOrEmpty(_config.HmacSecret) || HasHmacSignatureHeader(ctx.Request.Headers);
         byte[]? bodyBytes = null;
         if (needsHmac)
@@ -267,57 +267,48 @@ public sealed class WebhookServer : IAsyncDisposable
                 statusCode: StatusCodes.Status401Unauthorized);
         }
 
-        if (!ctx.Request.HasFormContentType)
+        if (!WebhookBody.IsSupported(ctx.Request))
         {
-            NoteRejected(ctx, "Not sent as form data");
-            _log.Warn($"Rejected webhook from {remote}: content-type is not multipart/form-data ({ctx.Request.ContentType})");
-            return Results.Json(new { ok = false, error = new { message = "expected multipart/form-data" } },
+            NoteRejected(ctx, "Not sent as form data or JSON");
+            _log.Warn($"Rejected webhook from {remote}: content-type is not multipart/form-data or application/json ({ctx.Request.ContentType})");
+            return Results.Json(new { ok = false, error = new { message = "expected multipart/form-data or application/json" } },
                 statusCode: StatusCodes.Status415UnsupportedMediaType);
         }
 
-        PebblePayload payload;
-        IFormFile? audioFile = null;
-        string? messageId = null;
+        WebhookBody body;
         try
         {
-            var form = await ctx.Request.ReadFormAsync();
-
-            long? recordedAt = null;
-            if (long.TryParse(form["recordedAt"].ToString(), out var ms)) recordedAt = ms;
-
-            messageId = form["id"].ToString().Trim();
-            audioFile = form.Files["audio"];
-            long? audioSize = null;
-            if (long.TryParse(ctx.Request.Headers["X-Audio-Size"].ToString(), out var hdrSize)) audioSize = hdrSize;
-            else if (audioFile is not null) audioSize = audioFile.Length;
-
-            payload = new PebblePayload
-            {
-                Transcription = form["transcription"].ToString(),
-                RecordedAtMs = recordedAt,
-                Client = form["client"].ToString(),
-                HasAudio = audioFile is not null,
-                AudioSizeBytes = audioSize,
-            };
+            body = await WebhookBody.ReadAsync(ctx.Request, ctx.RequestAborted);
         }
         catch (Exception ex)
         {
             _log.Error($"Failed to parse webhook body from {remote}", ex);
             NoteRejected(ctx, "The contents couldn't be read");
             WebhookFailed?.Invoke("Could not parse the webhook body");
-            return Results.Json(new { ok = false, error = new { message = "could not parse multipart body" } },
+            return Results.Json(new { ok = false, error = new { message = "could not parse the webhook body" } },
                 statusCode: StatusCodes.Status400BadRequest);
         }
 
+        if (body.IsButtonEvent)
+        {
+            NoteRejected(ctx, "A button press, which carries no note");
+            _log.Warn($"Rejected webhook from {remote}: a button event carries no note");
+            return Results.Json(new { ok = false, error = new { message = "button events carry no note; use a hold gesture for this webhook" } },
+                statusCode: StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var (payload, messageId, audioFile, _) = body;
         if (string.IsNullOrEmpty(messageId))
             return await ProcessPayloadAsync(ctx.RequestAborted, remote, payload, audioFile);
 
         switch (_seenMessages.TryClaim(messageId))
         {
             case DuplicateMessageTracker.Claim.InProgress:
+                // Pebble retries a 503 but gives up on a 409, and the attempt in progress may yet fail.
                 _log.Info($"Duplicate webhook from {remote} for message id '{messageId}' — already processing");
+                ctx.Response.Headers.RetryAfter = "30";
                 return Results.Json(new { ok = false, error = new { message = "already processing", id = messageId } },
-                    statusCode: StatusCodes.Status409Conflict);
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
             case DuplicateMessageTracker.Claim.AlreadyProcessed:
                 _log.Info($"Duplicate webhook from {remote} for message id '{messageId}' — already processed, ignoring");
                 return Results.Json(new { ok = true, data = new { duplicate = true, id = messageId, message = "already processed" } });
@@ -380,8 +371,12 @@ public sealed class WebhookServer : IAsyncDisposable
         }
     }
 
+    /// <summary>For a failure that a retry can't fix or shouldn't repeat. Pebble resends a webhook up to
+    /// 10 times after a 5xx, which would redo whatever did work (a sent message, a created note).</summary>
+    private const int FailedForGood = StatusCodes.Status424FailedDependency;
+
     /// <summary>Says the words through Home Assistant. No task is created; a failure is reported to
-    /// the sender as a 502, like any other undelivered webhook.</summary>
+    /// the sender as final, so the words aren't spoken twice or long after the fact.</summary>
     private async Task<IResult> YellAsync(string remote, string words)
     {
         try
@@ -403,7 +398,7 @@ public sealed class WebhookServer : IAsyncDisposable
             Note("yell", ex.Message, ok: false);
             await SendWebhookReceiptAsync($"Yell Failed, {ex.Message}");
             return Results.Json(new { ok = false, error = new { message = ex.Message } },
-                statusCode: StatusCodes.Status502BadGateway);
+                statusCode: FailedForGood);
         }
     }
 
@@ -420,6 +415,8 @@ public sealed class WebhookServer : IAsyncDisposable
             Transcription = payload.Transcription,
             HasAudio = payload.HasAudio,
             AudioBytes = payload.AudioSizeBytes,
+            Latitude = payload.Latitude,
+            Longitude = payload.Longitude,
             Failed = true,   // until it finishes without throwing
         };
         _entry.Value = entry;
@@ -493,7 +490,7 @@ public sealed class WebhookServer : IAsyncDisposable
 
         _log.Info($"Webhook from {remote}: client='{payload.Client}', " +
                   $"transcription={(string.IsNullOrWhiteSpace(payload.Transcription) ? "none" : payload.Transcription!.Length + " chars")}, " +
-                  $"audio={(payload.HasAudio ? "yes" : "no")}");
+                  $"audio={(payload.HasAudio ? "yes" : "no")}, location={(payload.Coordinates is null ? "no" : "yes")}");
 
         var testPhrase = _config.TestEventPhrase;
         if (!string.IsNullOrWhiteSpace(testPhrase) &&
@@ -548,7 +545,7 @@ public sealed class WebhookServer : IAsyncDisposable
         // HTTP client's own 15 s timeout bounds the call.
         var routing = new AiRoutingResult(null, false);
         if (_config.AiClassifier.Enabled && !string.IsNullOrWhiteSpace(payload.Transcription))
-            routing = await ApplyAiClassificationAsync(sp, taskReq, payload.Transcription, payload.RecordedAt);
+            routing = await ApplyAiClassificationAsync(sp, taskReq, payload.Transcription, payload.RecordedAt, payload.Coordinates);
         var shoppingItems = routing.ShoppingItems;
 
         // A non-null kind means Joplin/Calendar/Beeper/web search already succeeded. Otherwise the
@@ -585,13 +582,13 @@ public sealed class WebhookServer : IAsyncDisposable
                 {
                     tasks = outcomes.Select(o => new { title = o.Title, taskId = o.TaskId, queued = o.Queued, error = o.Error }),
                 },
-            }, statusCode: anyPermanentFailure ? StatusCodes.Status502BadGateway : StatusCodes.Status200OK);
+            }, statusCode: anyPermanentFailure ? FailedForGood : StatusCodes.Status200OK);
         }
 
         var outcome = await CreateOrQueueTaskAsync(sp, taskReq);
         if (outcome.Error is not null)
             return Results.Json(new { ok = false, error = new { message = outcome.Error } },
-                statusCode: StatusCodes.Status502BadGateway);
+                statusCode: FailedForGood);
         if (outcome.Queued)
             return Results.Json(new { ok = true, data = new { queued = true, title = outcome.Title } },
                 statusCode: StatusCodes.Status202Accepted);
@@ -671,7 +668,7 @@ public sealed class WebhookServer : IAsyncDisposable
     /// multi-item shopping capture (the caller then uses taskReq as-is, title included).
     /// </summary>
     private async Task<AiRoutingResult> ApplyAiClassificationAsync(
-        SuperProductivityClient sp, SpTaskRequest taskReq, string transcription, DateTimeOffset? recordedAt)
+        SuperProductivityClient sp, SpTaskRequest taskReq, string transcription, DateTimeOffset? recordedAt, string? coordinates)
     {
         try
         {
@@ -774,7 +771,7 @@ public sealed class WebhookServer : IAsyncDisposable
 
             var webSearchSent = false;
             if (result.IsWebSearch && includeWebSearch && result.WebSearchQuery is not null)
-                webSearchSent = await RunWebSearchAndSendAsync(result.WebSearchQuery);
+                webSearchSent = await RunWebSearchAndSendAsync(result.WebSearchQuery, coordinates);
 
             string? mediaReceipt = null;
             if (result.MediaKind is not null && result.MediaTitle is not null)
@@ -786,7 +783,7 @@ public sealed class WebhookServer : IAsyncDisposable
                 // Answered from Home Assistant's own states, so no web search is needed.
                 questionReceipt = $"Question, {PayloadConverter.CapTitle(result.HomeAnswer, 1000)}";
             else if (result.IsQuestion && !webSearchSent && result.QuestionText is not null)
-                questionReceipt = await AnswerQuestionAsync(result.QuestionText);
+                questionReceipt = await AnswerQuestionAsync(result.QuestionText, coordinates);
 
             if (questionReceipt is not null) Note("question", questionReceipt["Question, ".Length..]);
 
@@ -901,9 +898,9 @@ public sealed class WebhookServer : IAsyncDisposable
     /// Returns the receipt text ("Question, Yes it will rain tomorrow") or null when no answer came
     /// back. The answer rides in the webhook receipt itself, so nothing else is sent.
     /// </summary>
-    private async Task<string?> AnswerQuestionAsync(string question)
+    private async Task<string?> AnswerQuestionAsync(string question, string? coordinates)
     {
-        var answer = await _classifier.RunWebSearchAsync(question, _config.WebSearch.MaxUses, CancellationToken.None);
+        var answer = await _classifier.RunWebSearchAsync(question, coordinates, _config.WebSearch.MaxUses, CancellationToken.None);
         if (answer is null)
         {
             _log.Warn($"Question not answered: no answer for \"{question}\"");
@@ -1039,9 +1036,9 @@ public sealed class WebhookServer : IAsyncDisposable
     /// aiClassifier.exclusiveRouting on, a true result here tells the caller to skip that task
     /// instead.
     /// </summary>
-    private async Task<bool> RunWebSearchAndSendAsync(string query)
+    private async Task<bool> RunWebSearchAndSendAsync(string query, string? coordinates)
     {
-        var summary = await _classifier.RunWebSearchAsync(query, _config.WebSearch.MaxUses, CancellationToken.None);
+        var summary = await _classifier.RunWebSearchAsync(query, coordinates, _config.WebSearch.MaxUses, CancellationToken.None);
         if (summary is null)
         {
             _log.Warn($"Web search skipped sending: no summary for \"{query}\"");
@@ -1152,24 +1149,8 @@ public sealed class WebhookServer : IAsyncDisposable
     internal const string SignatureHeader = "X-Index-Signature";
     internal static readonly TimeSpan ReplayWindow = TimeSpan.FromMinutes(5);
 
-    // Accepted delivery IDs -> expiry, so a captured signed request can't be replayed inside the window.
-    private readonly Dictionary<string, DateTimeOffset> _seenDeliveries = new();
-
     internal static bool HasHmacSignatureHeader(IHeaderDictionary headers) =>
         !string.IsNullOrEmpty(headers[SignatureHeader].ToString());
-
-    /// <summary>Records a delivery ID; returns false if it was already accepted within the window.</summary>
-    private bool TryRegisterDelivery(IHeaderDictionary headers)
-    {
-        var id = headers["X-Index-Delivery"].ToString().Trim();
-        var now = DateTimeOffset.UtcNow;
-        lock (_seenDeliveries)
-        {
-            foreach (var key in _seenDeliveries.Where(kv => kv.Value <= now).Select(kv => kv.Key).ToList())
-                _seenDeliveries.Remove(key);
-            return _seenDeliveries.TryAdd(id, now + ReplayWindow + ReplayWindow); // timestamps are valid ±window
-        }
-    }
 
     private void NoteRejected(HttpContext ctx, string reason)
     {
@@ -1193,7 +1174,9 @@ public sealed class WebhookServer : IAsyncDisposable
 
     internal bool IsAuthorized(HttpRequest request, byte[]? bodyBytes) => RejectionReason(request, bodyBytes) is null;
 
-    /// <summary>Why the webhook isn't allowed in, or null when it is.</summary>
+    /// <summary>Why the webhook isn't allowed in, or null when it is. A signed request sent twice is
+    /// allowed in twice: its delivery id, which the signature covers, is then recognised as a duplicate
+    /// unless the first attempt failed, in which case this is the sender's retry.</summary>
     private string? RejectionReason(HttpRequest request, byte[]? bodyBytes)
     {
         var expectedBearer = _config.InboundAuthToken?.Trim() ?? "";
@@ -1205,8 +1188,6 @@ public sealed class WebhookServer : IAsyncDisposable
 
         var bodySpan = (ReadOnlySpan<byte>)(bodyBytes ?? Array.Empty<byte>());
 
-        var signed = false;
-
         // If HMAC secret is configured, require a valid HMAC-SHA256 signature
         if (!string.IsNullOrEmpty(expectedHmac))
         {
@@ -1217,7 +1198,6 @@ public sealed class WebhookServer : IAsyncDisposable
                     ? "The signature doesn't match the HMAC secret, or the sender's clock is off by more than 5 minutes"
                     : "No HMAC signature was sent";
             }
-            signed = true;
         }
 
         // If InboundAuthToken is configured:
@@ -1238,26 +1218,19 @@ public sealed class WebhookServer : IAsyncDisposable
                 // allow InboundAuthToken to serve as the HMAC secret
                 if (string.IsNullOrEmpty(expectedHmac) && VerifyHmacSignature(request.Headers, bodySpan, expectedBearer))
                 {
-                    return AcceptDelivery(request.Headers);
+                    return null;
                 }
                 _log.Warn("Inbound webhook Bearer token verification failed");
                 return header.Length == 0 ? "No token was sent" : "Wrong token";
             }
         }
 
-        return signed ? AcceptDelivery(request.Headers) : null;
-    }
-
-    private string? AcceptDelivery(IHeaderDictionary headers)
-    {
-        if (TryRegisterDelivery(headers)) return null;
-        _log.Warn("Inbound webhook rejected: delivery ID already seen (replay)");
-        return "This delivery was already received";
+        return null;
     }
 
     /// <summary>
     /// Verifies Pebble Index webhook v1 signing: HMAC-SHA256 (key = UTF-8 secret) over
-    /// "v1\n{timestamp}\n{delivery}\n{trigger}\n{isTest 1|0}\n" followed by the raw multipart body,
+    /// "v1\n{timestamp}\n{delivery}\n{trigger}\n{isTest 1|0}\n" followed by the raw body,
     /// sent as lowercase hex in X-Index-Signature. Also rejects timestamps outside the replay window.
     /// </summary>
     internal static bool VerifyHmacSignature(IHeaderDictionary headers, ReadOnlySpan<byte> bodyBytes, string secret, DateTimeOffset? now = null)

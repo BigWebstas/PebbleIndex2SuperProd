@@ -52,7 +52,12 @@ Grab a [release](https://github.com/BigWebstas/PebbleIndex2SuperProd/releases/la
 2. Tunnel the listener: `cloudflared tunnel --url http://127.0.0.1:8787` (already run nginx,
    Caddy, or IIS on a public box instead? see [`reverse-proxy/`](reverse-proxy/)).
 3. In Pebble's webhook settings, set the URL to `https://<tunnel-host>/pebble`.
-4. Send Pebble's test event, then record a real note.
+   **Send as JSON** can be on or off; both work the same.
+4. Optional: turn on **Include location** there. Each note then gets a map link (in the task,
+   Joplin note or calendar event, and on the timeline page), and questions and web searches know
+   where you are, so "will it rain tomorrow?" needs no place name. That sends the location,
+   rounded by the phone to about 100 m, to your AI provider with each question or search.
+5. Send Pebble's test event, then record a real note.
 
 ## Configure
 
@@ -217,10 +222,12 @@ CI builds every push/PR; pushing a `v*` tag cuts a [GitHub Release](https://gith
 ## Limitations
 
 - Audio-only webhooks are rejected (422) — no text, no task — unless speech recognition (Parakeet or Whisper) is enabled and transcribes usable text.
-- Duplicate webhooks are caught only when the sender includes an `id` form field. A repeat of an
-  id still processing gets `409 already processing`; a repeat of one already handled gets `200`
-  with `duplicate: true` and is ignored. Failed attempts release the id so retries go through.
-  Ids are remembered in memory for 24 hours (not across restarts).
+- Duplicate webhooks are recognised by Pebble's `X-Index-Delivery` header (or an `id` field from
+  other senders). A repeat of one still processing gets `503`, so Pebble tries again later; a
+  repeat of one already handled gets `200` with `duplicate: true` and is ignored. Failed attempts
+  release the id so retries go through. Ids are remembered for 24 hours, including across restarts.
+- A task Super Productivity rejects, or a failed **Yell**, gets `424`, which Pebble doesn't retry by
+  itself. Using **Retry** in Pebble repeats the whole note, including anything that worked the first time.
 - No recurring tasks or subtasks (the SP REST API doesn't support them).
 - Outbox retries check for an exact title+notes match before recreating a task, which covers a
   lost reply after Super Productivity actually created it — but not two genuinely separate

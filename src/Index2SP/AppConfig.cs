@@ -29,7 +29,7 @@ public sealed class AppConfig
 
     /// <summary>
     /// Optional HMAC-SHA256 shared secret. When set, inbound requests must carry a valid Pebble Index
-    /// webhook v1 signature (X-Index-Signature, X-Index-Timestamp, X-Index-Delivery) and are rejected on replay.
+    /// webhook v1 signature (X-Index-Signature, X-Index-Timestamp, X-Index-Delivery); a repeat of one already handled is ignored.
     /// If blank, HMAC signature checking is disabled.
     /// </summary>
     [JsonConverter(typeof(SecretJsonConverter))]

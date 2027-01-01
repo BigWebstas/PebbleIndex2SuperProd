@@ -26,6 +26,8 @@ public sealed class TimelineEntry
     public string? Transcription { get; set; }
     public bool HasAudio { get; set; }
     public long? AudioBytes { get; set; }
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
     /// <summary>Transcribed here by Whisper, rather than by the device.</summary>
     public bool Whisper { get; set; }
     /// <summary>The AI that sorted the note, e.g. "Claude (claude-haiku-4-5)".</summary>
