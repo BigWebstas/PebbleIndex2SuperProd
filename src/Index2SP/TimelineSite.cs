@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 namespace Index2SP;
 
@@ -38,14 +40,16 @@ internal static class TimelineSite
             return Results.Content(Page.Value.Replace("{{nonce}}", nonce), "text/html; charset=utf-8");
         }));
 
-        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit, string? view) =>
+        app.MapGet(Path + "/data", (Delegate)(async (HttpContext ctx, string? q, string? kind, long? before, long? after, int? limit, string? view, string? since) =>
         {
             if (await DenyAsync(ctx, config, log) is { } denied) return denied;
             if (view == "settings") return await SettingsAsync(server);
+            if (view == "wait") return await WaitAsync(ctx, server, since);
+            var changes = ChangesOf(server); // before the query, so a change during it isn't missed
             var (entries, more) = server.Timeline is { } s
                 ? s.Query(q, kind, before, after, Math.Clamp(limit ?? 50, 1, MaxPageSize))
                 : (new List<TimelineEntry>(), false);
-            return Results.Json(State(config, server, entries, more));
+            return Results.Json(State(config, server, entries, more) with { Changes = changes });
         }));
 
         // Shares /data's address so existing reverse-proxy rules already let it through.
@@ -97,7 +101,41 @@ internal static class TimelineSite
         server.QueuedTasks, AppInfo.Version);
 
     internal sealed record TimelineState(List<TimelineEntry> Entries, bool More, int Revision, List<TimerStatus> Timers,
-        bool TimersEnabled, IReadOnlyList<ServiceHealth> Health, int Queued, string Version);
+        bool TimersEnabled, IReadOnlyList<ServiceHealth> Health, int Queued, string Version, string? Changes = null);
+
+    /// <summary>Under the 30 s that some proxies allow a silent request.</summary>
+    internal static TimeSpan WaitLimit = TimeSpan.FromSeconds(25);
+
+    private static string ChangesOf(WebhookServer server) => $"{server.Timeline?.Changes ?? 0}.{server.Timers?.Changes ?? 0}";
+
+    /// <summary>Answers once a timer or the timeline is no longer as it was at <paramref name="since"/>,
+    /// or after <see cref="WaitLimit"/>; either way the page then asks for the data. The page waits like
+    /// this rather than on /live because a browser can't send its saved password over a WebSocket.</summary>
+    private static async Task<IResult> WaitAsync(HttpContext ctx, WebhookServer server, string? since)
+    {
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnChanged() => changed.TrySetResult();
+        var timers = server.Timers;
+        var timeline = server.Timeline;
+        // A waiting page mustn't hold up a listener restart.
+        var stopping = ctx.RequestServices.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, stopping);
+        ended.CancelAfter(WaitLimit);
+        if (timers is not null) timers.Changed += OnChanged;
+        if (timeline is not null) timeline.Changed += OnChanged;
+        try
+        {
+            if (ChangesOf(server) == since) await changed.Task.WaitAsync(ended.Token);
+            await Task.Delay(TimelineLive.Debounce, ended.Token);
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (timers is not null) timers.Changed -= OnChanged;
+            if (timeline is not null) timeline.Changed -= OnChanged;
+        }
+        return Results.NoContent();
+    }
 
     private const string ActionHeader = "X-Index2SP-Action";
 

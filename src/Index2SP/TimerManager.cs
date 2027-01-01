@@ -50,6 +50,16 @@ public sealed class TimerManager : IDisposable
     /// the timer lock, so handlers must only signal and return.</summary>
     public event Action? Changed;
 
+    private long _changes;
+    /// <summary>How many times <see cref="Changed"/> was raised, so a page can tell whether it missed one.</summary>
+    public long Changes => Interlocked.Read(ref _changes);
+
+    private void RaiseChanged()
+    {
+        Interlocked.Increment(ref _changes);
+        Changed?.Invoke();
+    }
+
     public TimerManager(string stateDir, Logger log, Func<string, Task> announce, Func<DateTimeOffset>? now = null)
     {
         _path = Path.Combine(stateDir, "timers.json");
@@ -281,7 +291,7 @@ public sealed class TimerManager : IDisposable
         {
             _log.Warn($"Could not save timers — they won't survive a restart: {ex.Message}");
         }
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     public void Dispose() => _ticker?.Dispose();

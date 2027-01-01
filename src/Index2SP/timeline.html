@@ -75,6 +75,24 @@ ol,ul{list-style:none;padding:0;margin:0}
 .danger{--bg:var(--error-container);--fg:var(--on-error-container)}
 .bar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:20px}
 .bar h1{margin:0}
+.title{display:flex;align-items:center;gap:8px}
+
+/* Status icon, like the tray's: the ring is this page's connection, the middle is the services */
+#state{flex:none;position:relative;width:40px;height:40px;margin-inline-start:-6px;padding:6px;border:0;border-radius:50%;background:none;cursor:pointer;
+  --ring:var(--outline);--dot:var(--outline)}
+#state:hover{background:color-mix(in srgb,var(--on-surface) 8%,transparent)}
+#state svg{display:block;width:28px;height:28px;overflow:visible}
+#state circle{fill:none;stroke:var(--ring);stroke-width:3.5;stroke-dasharray:6 3.42;transform-origin:center;transition:stroke .3s var(--standard)}
+#state rect{fill:var(--dot);transform-origin:center;transition:fill .3s var(--standard)}
+#state .pulse{display:none}
+#state[data-link=live]{--ring:var(--good)}
+#state[data-link=live] circle{stroke-dasharray:none}
+#state[data-link=live] .pulse{display:block;stroke-width:1.5;animation:pulse 3s ease-out infinite}
+#state[data-link=slow]{--ring:light-dark(#8a5a00,#ffba45)}
+#state[data-services=ok]{--dot:var(--primary)}
+#state[data-services=down]{--dot:var(--error)}
+#state[data-services=down] rect{rx:1px;transform:rotate(45deg)}
+@keyframes pulse{0%{transform:none;opacity:.7}60%,to{transform:scale(1.4);opacity:0}}
 dialog{width:min(400px,calc(100vw - 32px));padding:24px;border:0;border-radius:28px;background:var(--surface-container-high);color:var(--on-surface)}
 dialog::backdrop{background:var(--scrim)}
 dialog h2{display:block;font-size:24px;line-height:32px;font-weight:400;letter-spacing:0;color:var(--on-surface);margin:0 0 16px;padding:0}
@@ -87,7 +105,8 @@ dialog h2{display:block;font-size:24px;line-height:32px;font-weight:400;letter-s
 #timer-error,#action-error{margin:16px 0 0;font-size:14px;line-height:20px;color:var(--error)}
 #action-error{margin:0 0 16px}
 .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}
-.bar-actions{display:flex;gap:8px}
+.bar-actions{display:flex;flex:none;gap:8px}
+.bar-actions .button{white-space:nowrap}
 
 /* Settings dialog: groups of switches and drop-downs */
 #settings-dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 48px);padding:0;overflow:hidden}
@@ -171,6 +190,7 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
 #more{display:block;margin:24px auto 0}
 @media(max-width:600px){
   header,main{padding-inline:16px}
+  .bar{gap:8px}.bar h1{font-size:22px;line-height:26px}.bar-actions{gap:0}.bar-actions .button{padding-inline:14px}
   .timer{padding:20px}
   .dots .name-text{display:none}
   .dots{gap:4px 2px}
@@ -181,13 +201,18 @@ time{display:flex;flex-direction:column;font-size:14px;letter-spacing:.25px;colo
   time{flex-direction:row-reverse;justify-content:flex-end;gap:8px}
   .done-list li{grid-template-columns:minmax(0,1fr);padding-block:4px}
 }
-@media(prefers-reduced-motion:reduce){.flap{display:none}.half,.left i:first-child{transition:none}}
+@media(prefers-reduced-motion:reduce){#state[data-link=live] .pulse{display:none}.flap{display:none}.half,.left i:first-child{transition:none}}
 </style>
 </head>
 <body>
 <header>
   <div class="bar">
-    <h1>Index timeline</h1>
+    <div class="title">
+      <button id="state" type="button" aria-label="Connecting" title="Connecting">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><circle class="pulse" cx="16" cy="16" r="12"/><circle cx="16" cy="16" r="12"/><rect x="11" y="11" width="10" height="10" rx="5"/></svg>
+      </button>
+      <h1>Index timeline</h1>
+    </div>
     <div class="bar-actions">
       <button id="open-settings" class="button" type="button">Settings</button>
       <button id="new-timer" class="button tonal" type="button" hidden>Set timer</button>
@@ -286,7 +311,7 @@ for (const [value, label] of [['', 'Everything'], ['failed', 'Problems only'], .
 }
 const kind = () => $('filters').elements.kind.value;
 
-// ---- Timers: the server says how much is left, the page counts down between polls ----
+// ---- Timers: the server says how much is left, the page counts down in between ----
 
 const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const UNITS = [['days', DAY, Infinity], ['hours', HOUR, 24], ['minutes', MINUTE, 60], ['seconds', SECOND, 60]];
@@ -504,6 +529,16 @@ $('settings-close').addEventListener('click', () => $('settings-dialog').close()
 // ---- Health footer ----
 
 const STATES = {ok: 'Working', down: 'Unreachable', unknown: 'Not checked yet'};
+const LINKS = {live: 'Live', slow: 'Not live, checking every few seconds', off: 'Not live'};
+function showLink(link) {
+  const text = `${LINKS[link]}. ${$('health').textContent}`;
+  $('state').dataset.link = link;
+  if ($('state').title === text) return;
+  $('state').title = text;
+  $('state').setAttribute('aria-label', `${text}. Show services`);
+}
+$('state').addEventListener('click', () => { const list = document.querySelector('footer details'); list.open = !list.open; });
+
 let healthShown;
 function showHealth(page) {   // null when Index2SP itself can't be reached
   const services = page ? [{name: 'Webhook listener', state: 'ok'}, ...page.health]
@@ -516,6 +551,8 @@ function showHealth(page) {   // null when Index2SP itself can't be reached
     : down.length > 2 ? `${down.length} services unreachable`
     : down.length ? `${down.join(' and ')} unreachable`
     : waiting ? `${services.length - waiting} of ${services.length} services checked` : 'All services working';
+  $('state').dataset.services = !page ? 'unknown' : down.length ? 'down' : waiting ? 'unknown' : 'ok';
+  if ($('state').dataset.link) showLink(page ? $('state').dataset.link : 'off');
   $('dots').replaceChildren(...services.map(s => {
     const dot = make('span', `service ${s.state}`);
     dot.title = `${s.name}: ${STATES[s.state]}`;
@@ -537,7 +574,7 @@ function showHealth(page) {   // null when Index2SP itself can't be reached
 
 // ---- Timeline ----
 
-let entries = [], more = false, request = 0, revision;
+let entries = [], more = false, request = 0, revision, seen = '';
 
 function row(e) {
   const at = new Date(e.at), li = make('li', 'entry'), body = make('div');
@@ -634,8 +671,9 @@ async function load(mode) {
     showHealth(page);
     if (mine !== request) return;   // the filters changed while this was loading
     // A queued task was delivered since: fetch what's on screen again.
-    if (mode === 'new' && revision !== undefined && revision !== page.revision) { revision = page.revision; return load('reload'); }
+    if (mode === 'new' && revision !== undefined && revision !== page.revision) return load('reload');
     revision = page.revision;
+    if (mode !== 'older') seen = page.changes;   // older entries say nothing about newer ones
     if (mode === 'older') { entries = entries.concat(page.entries); more = page.more; }
     else if (mode === 'new' && newest) {
       if (!page.entries.length && $('note').hidden) return;
@@ -645,18 +683,40 @@ async function load(mode) {
     draw();
   } catch {
     showHealth(null);
+    showLink('off');
+    waiting?.abort();   // so a passing failure is retried now, not when the wait ends
     if (mine === request) note('Can’t reach Index2SP right now. Retrying shortly.');
+    return false;
   }
 }
 
-let typing;
+let typing, waiting;
 $('q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(load, 250); });
 $('kinds').addEventListener('change', () => load());
 $('filters').addEventListener('submit', e => { e.preventDefault(); load(); });
 $('more').addEventListener('click', () => load('older'));
-setInterval(() => { if (!document.hidden) load('new'); }, 5000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) load('new'); });
-load();
+
+// The server holds each wait open until something changes (or 25 s), so news shows up at once.
+async function waitForChange() {
+  const wait = waiting = new AbortController();
+  const stuck = setTimeout(() => wait.abort(), 40 * SECOND);   // the connection died, say while asleep
+  try { return (await fetch(url + '?' + new URLSearchParams({view: 'wait', since: seen}), {signal: wait.signal})).ok; }
+  catch { return wait.signal.aborted; }
+  finally { clearTimeout(stuck); }
+}
+const pause = () => new Promise(retry => setTimeout(retry, 5 * SECOND));
+async function follow() {
+  for (;;) {
+    let reached = await waitForChange();
+    while (document.hidden) await new Promise(shown => document.addEventListener('visibilitychange', shown, {once: true}));
+    while (await load('new') === false) { await pause(); reached = true; }   // that outage is over, so wait again at once
+    showLink(reached ? 'live' : 'slow');
+    if (!reached) await pause();
+  }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) waiting?.abort(); });
+addEventListener('offline', () => waiting?.abort());   // otherwise a dead connection goes unnoticed for a while
+load().then(loaded => { if (loaded !== false) showLink('live'); follow(); });
 }
 </script>
 </body>

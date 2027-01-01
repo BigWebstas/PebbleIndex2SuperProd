@@ -135,7 +135,9 @@ Two setups need an extra step first:
   and rejected webhooks (with the reason, never the token), and shown at
   `http://127.0.0.1:8787/timeline`: searchable and filterable, with a flip clock at the
   top for each timer, buttons to set, pause and cancel timers (when **Timers** is on), and the
-  health of every enabled service in the footer. **Settings** changes the tray's switches and
+  health of every enabled service in the footer. An open page updates itself as soon as a note
+  arrives or a timer changes; the icon beside the title shows whether it is live (ring) and
+  whether the services are working (middle). **Settings** changes the tray's switches and
   pick-lists (default project and priority, AI provider and models, which integrations are on,
   Whisper mode and language, timers…) and saves them straight away; passwords, keys and
   addresses stay tray-only, as does turning the page itself off. Sign in with any user name. To publish it with IIS, see

@@ -266,6 +266,42 @@ public class TimelineTests : IDisposable
     }
 
     [Fact]
+    public async Task An_open_page_is_told_as_soon_as_something_changes()
+    {
+        using var timers = new TimerManager(_dir, new Logger(), _ => Task.CompletedTask);
+        await using var site = await Site.StartAsync(_dir, true, Password, timers, c => c.Timers.Enabled = true);
+        async Task<string> Changes() => JsonDocument.Parse(await (await site.GetAsync("/timeline/data", Password))
+            .Content.ReadAsStringAsync()).RootElement.GetProperty("changes").GetString()!;
+        Task<HttpResponseMessage> Wait(string since) => site.GetAsync($"/timeline/data?view=wait&since={since}", Password);
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await site.GetAsync("/timeline/data?view=wait", null)).StatusCode);
+
+        foreach (var change in new Action[] { () => site.Store.Add(Entry("buy milk"), 90), () => timers.Create("pasta", TimeSpan.FromMinutes(20)) })
+        {
+            var before = await Changes();
+            var wait = Wait(before);
+            await Task.Delay(500);
+            Assert.False(wait.IsCompleted);
+            change();
+            Assert.Equal(HttpStatusCode.NoContent, (await wait.WaitAsync(TimeSpan.FromSeconds(10))).StatusCode);
+            Assert.NotEqual(before, await Changes());
+            // One that happened between loading and waiting isn't missed.
+            await Wait(before).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [Fact]
+    public async Task A_waiting_page_does_not_hold_up_a_restart()
+    {
+        await using var site = await Site.StartAsync(_dir, true, Password);
+        var wait = site.GetAsync("/timeline/data?view=wait&since=0.0", Password);
+        await Task.Delay(500);
+        Assert.False(wait.IsCompleted);
+        await site.Server.StopAsync();
+        Assert.Equal(HttpStatusCode.NoContent, (await wait.WaitAsync(TimeSpan.FromSeconds(2))).StatusCode);
+    }
+
+    [Fact]
     public async Task Live_is_not_served_unless_the_page_is()
     {
         await using var site = await Site.StartAsync(_dir, false, Password);
