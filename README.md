@@ -57,6 +57,8 @@ Grab a [release](https://github.com/BigWebstas/PebbleIndex2SuperProd/releases/la
    Joplin note or calendar event, and on the timeline page), and questions and web searches know
    where you are, so "will it rain tomorrow?" needs no place name. That sends the location,
    rounded by the phone to about 100 m, to your AI provider with each question or search.
+   With **Home Assistant** on, the timeline page names the zone you were in ("Home") instead of
+   showing coordinates.
 5. Send Pebble's test event, then record a real note.
 
 ## Configure

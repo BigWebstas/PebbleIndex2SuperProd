@@ -28,6 +28,8 @@ public sealed class TimelineEntry
     public long? AudioBytes { get; set; }
     public double? Latitude { get; set; }
     public double? Longitude { get; set; }
+    /// <summary>The Home Assistant zone it was recorded in, as named at the time.</summary>
+    public string? Place { get; set; }
     /// <summary>Transcribed here by Whisper, rather than by the device.</summary>
     public bool Whisper { get; set; }
     /// <summary>The AI that sorted the note, e.g. "Claude (claude-haiku-4-5)".</summary>
@@ -218,6 +220,7 @@ public sealed class TimelineStore
 
     private static bool Matches(TimelineEntry e, string search) =>
         e.Transcription?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
+        e.Place?.Contains(search, StringComparison.OrdinalIgnoreCase) == true ||
         e.Actions.Any(a => a.Text.Contains(search, StringComparison.OrdinalIgnoreCase) ||
             a.Details?.Any(d => d.Value.Contains(search, StringComparison.OrdinalIgnoreCase)) == true);
 

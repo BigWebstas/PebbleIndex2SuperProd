@@ -36,6 +36,29 @@ public sealed class HomeAssistantClient : IDisposable
 
     public sealed record Entity(string Id, string Name, string State);
 
+    /// <param name="Radius">In metres.</param>
+    public sealed record Zone(string Name, double Latitude, double Longitude, double Radius)
+    {
+        /// <summary>The phone rounds to 3 decimals, which moves a point by up to about 80 m.</summary>
+        private const double RoundingMetres = 80;
+
+        /// <summary>The name of the zone a rounded location is in, or null. A zone that contains the
+        /// point beats one that only might, then the smaller zone wins.</summary>
+        public static string? NameAt(IEnumerable<Zone> zones, double latitude, double longitude) => zones
+            .Select(z => (Zone: z, Outside: Math.Max(0, z.MetresTo(latitude, longitude) - z.Radius)))
+            .Where(z => z.Outside <= RoundingMetres)
+            .OrderBy(z => z.Outside).ThenBy(z => z.Zone.Radius)
+            .Select(z => z.Zone.Name).FirstOrDefault();
+
+        private double MetresTo(double latitude, double longitude)
+        {
+            static double Rad(double degrees) => degrees * Math.PI / 180;
+            var a = Math.Pow(Math.Sin(Rad(latitude - Latitude) / 2), 2) +
+                Math.Cos(Rad(Latitude)) * Math.Cos(Rad(latitude)) * Math.Pow(Math.Sin(Rad(longitude - Longitude) / 2), 2);
+            return 2 * 6_371_000 * Math.Asin(Math.Min(1, Math.Sqrt(a)));
+        }
+    }
+
     public static readonly IReadOnlyList<string> Actions = new[] { "turn_on", "turn_off", "toggle", "open", "close" };
 
     private readonly HttpClient _http;
@@ -76,6 +99,32 @@ public sealed class HomeAssistantClient : IDisposable
         }
         return list;
     }
+
+    /// <summary>The zones on the Home Assistant map. Passive ones are left out: Home Assistant itself
+    /// never says anyone is in them.</summary>
+    public async Task<IReadOnlyList<Zone>> GetZonesAsync(CancellationToken ct = default)
+    {
+        using var resp = await _http.GetAsync("api/states", ct);
+        Check(resp, "GET /api/states");
+
+        var root = JsonSerializer.Deserialize<JsonElement>(await resp.Content.ReadAsStringAsync(ct));
+        var zones = new List<Zone>();
+        if (root.ValueKind != JsonValueKind.Array) return zones;
+
+        foreach (var el in root.EnumerateArray())
+        {
+            if (!el.TryGetProperty("entity_id", out var idEl) || idEl.GetString() is not { } id || DomainOf(id) != "zone") continue;
+            if (!el.TryGetProperty("attributes", out var attrs)) continue;
+            if (attrs.TryGetProperty("passive", out var passive) && passive.ValueKind == JsonValueKind.True) continue;
+            if (Number(attrs, "latitude") is not { } lat || Number(attrs, "longitude") is not { } lon) continue;
+            var name = attrs.TryGetProperty("friendly_name", out var nEl) ? nEl.GetString() : null;
+            zones.Add(new Zone(string.IsNullOrWhiteSpace(name) ? id : name, lat, lon, Number(attrs, "radius") ?? 100));
+        }
+        return zones;
+    }
+
+    private static double? Number(JsonElement attrs, string name) =>
+        attrs.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetDouble() : null;
 
     /// <summary>Whether <paramref name="action"/> may be applied to <paramref name="entityId"/>.</summary>
     public static bool IsAllowed(string entityId, string action) =>

@@ -78,6 +78,53 @@ public class WebhookBodyTests
     }
 
     [Theory]
+    [InlineData(51.507, -0.128, "Office")]   // in both, the smaller wins
+    [InlineData(51.512, -0.128, "Town")]     // about 560 m north, only in the big one
+    [InlineData(51.498, -0.128, "Town")]     // just past its edge, within the phone's rounding
+    [InlineData(51.49, -0.128, null)]
+    [InlineData(0, 0, null)]
+    public void A_location_is_named_after_its_zone(double latitude, double longitude, string? expected) =>
+        Assert.Equal(expected, HomeAssistantClient.Zone.NameAt(
+            [new("Town", 51.507, -0.128, 950), new("Office", 51.507, -0.128, 100)], latitude, longitude));
+
+    [Theory]
+    [InlineData(200, "Home")]
+    [InlineData(500, null)]
+    public async Task The_timeline_entry_gets_the_zone_name_when_home_assistant_answers(int status, string? expected)
+    {
+        var dir = Directory.CreateTempSubdirectory("index2sp-zone").FullName;
+        using var ha = new HttpListener();
+        var haUrl = $"http://127.0.0.1:{FreePort()}";
+        ha.Prefixes.Add(haUrl + "/");
+        ha.Start();
+        try
+        {
+            var port = FreePort();
+            var config = new AppConfig { Port = port, HmacSecret = "key", Timeline = new() { Enabled = true, Password = "correct horse battery" } };
+            config.HomeAssistant.Enabled = true;
+            config.HomeAssistant.BaseUrl = haUrl;
+            config.HomeAssistant.AccessToken = "t";
+            var log = new Logger();
+            await using var server = new WebhookServer(config, log, null!, null!, null!) { Timeline = new TimelineStore(dir, log) };
+            await server.StartAsync();
+
+            var post = PostAsync(port, """{"transcription":"Index webhook test event","latitude":51.507,"longitude":-0.128}""", "d-1");
+            Reply(await ha.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(10)), status, """
+                [{"entity_id":"light.desk","state":"on","attributes":{"friendly_name":"Desk"}},
+                 {"entity_id":"zone.quiet","state":"0","attributes":{"latitude":51.507,"longitude":-0.128,"radius":10,"passive":true,"friendly_name":"Quiet"}},
+                 {"entity_id":"zone.home","state":"1","attributes":{"latitude":51.5071,"longitude":-0.1279,"radius":100,"passive":false,"friendly_name":"Home"}}]
+                """);
+            Assert.Equal(HttpStatusCode.OK, (await post).StatusCode);
+
+            var entry = Assert.Single(server.Timeline.Query(null, null, null, null, 9).Entries);
+            Assert.Equal(expected, entry.Place);
+            Assert.Equal(51.507, entry.Latitude);
+            Assert.Equal(expected is null ? 0 : 1, server.Timeline.Query("home", null, null, null, 9).Entries.Count);
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+
+    [Theory]
     [InlineData("application/json", """{"transcription":"Index webhook test event","test":true,"recordedAt":1,"client":"ring"}""", HttpStatusCode.OK)]
     [InlineData("application/json", """{"event":"button","gesture":"click","clicks":1,"pressedAt":1,"client":"ring"}""", HttpStatusCode.UnprocessableEntity)]
     [InlineData("application/json", "{not json", HttpStatusCode.BadRequest)]

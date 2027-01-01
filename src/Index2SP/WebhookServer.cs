@@ -402,6 +402,27 @@ public sealed class WebhookServer : IAsyncDisposable
         }
     }
 
+    private static readonly TimeSpan PlaceTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>The Home Assistant zone the note was recorded in, or null when there is none, Home
+    /// Assistant is off, or it doesn't answer quickly. Never throws.</summary>
+    private async Task<string?> FindPlaceAsync(PebblePayload payload)
+    {
+        if (payload.Latitude is not { } latitude || payload.Longitude is not { } longitude) return null;
+        if (!_config.HomeAssistant.Enabled || string.IsNullOrWhiteSpace(_config.HomeAssistant.AccessToken)) return null;
+        try
+        {
+            using var timeout = new CancellationTokenSource(PlaceTimeout);
+            using var ha = new HomeAssistantClient(_config.HomeAssistant);
+            return HomeAssistantClient.Zone.NameAt(await ha.GetZonesAsync(timeout.Token), latitude, longitude);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"Couldn't look up the Home Assistant zone ({ex.Message}) — the timeline will show coordinates");
+            return null;
+        }
+    }
+
     private async Task<IResult> ProcessPayloadAsync(CancellationToken ct, string remote, PebblePayload payload, IFormFile? audioFile)
     {
         if (!_config.Timeline.Enabled || Timeline is not { } timeline)
@@ -420,6 +441,7 @@ public sealed class WebhookServer : IAsyncDisposable
             Failed = true,   // until it finishes without throwing
         };
         _entry.Value = entry;
+        var place = FindPlaceAsync(payload); // alongside the note, so it rarely adds any wait
         try
         {
             var result = await RunPayloadAsync(ct, remote, payload, audioFile);
@@ -430,6 +452,7 @@ public sealed class WebhookServer : IAsyncDisposable
         {
             _entry.Value = null;
             entry.DurationMs = (long)(DateTimeOffset.UtcNow - entry.At).TotalMilliseconds;
+            entry.Place = await place;
             timeline.Add(entry, _config.Timeline.RetentionDays);
         }
     }

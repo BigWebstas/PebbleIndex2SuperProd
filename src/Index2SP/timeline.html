@@ -581,7 +581,8 @@ function row(e) {
   if (e.recordedAt && at - new Date(e.recordedAt) > 120000) meta.push(`recorded ${new Date(e.recordedAt).toLocaleString()}`);
   body.append(make('p', 'meta', meta.join(', ')));
   if (e.latitude != null && e.longitude != null) {
-    const place = make('p', 'meta', 'Location '), map = make('a', '', `${e.latitude}, ${e.longitude}`);
+    const at = `${e.latitude}, ${e.longitude}`, place = make('p', 'meta', 'Location '), map = make('a', '', e.place || at);
+    map.title = at;
     map.href = `https://www.google.com/maps?q=${e.latitude},${e.longitude}`;
     map.target = '_blank';
     map.rel = 'noreferrer';
